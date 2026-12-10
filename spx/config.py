@@ -45,10 +45,15 @@ class DetectConfig:
     z_thr_3band: float = 12.0  # every copy must reach this when one band is missing
     min_overlay: float = 0.5  # how well the copies must match once laid on top of each other
     max_window_cloud: float = 0.10  # skip a scene when more of the window than this is cloud
-    max_blob_area: int = 400  # px; bigger is cloud or glint
+    max_blob_area: int = 2500  # px (500 m square); bigger is cloud or glint
     max_blobs_per_band: int = 20000  # above this the threshold is raised for that band
     group_radius: float = 40.0  # px; ~250 m/s for 1 s plus parallax, with margin
     max_group: int = 8  # blobs; a bigger clump is clutter
+    # Far search, for very fast objects whose copies land too far apart to be grouped:
+    # a strong spot seen in one band only is paired with others up to this far away.
+    far_radius: float = 400.0  # px between the first and last copy (4 km: about 4 km/s)
+    far_z: float = 12.0  # every copy must be at least this strong
+    far_tol: float = 1.5  # px; how close the middle copies must sit to the straight line
     min_bands: int = 3
     min_span: float = 4.0  # px between the furthest colour copies; less is a ship or boat
     max_resid: float = 1.5  # px; the copies must sit on a straight line in band order

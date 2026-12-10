@@ -54,3 +54,21 @@ def test_rough_water_does_not_make_finds_and_calm_water_still_does():
     res = detect(bands, mask, CFG)
     assert len(res.finds) == 1
     assert res.finds[0].col < 256 and res.finds[0].noise < 2
+
+
+def test_very_fast_object_is_found_by_the_far_search():
+    bands, mask = scene(n=600)
+    v = (0.0, 150.0)  # 1500 m/s eastward: copies up to 150 px apart
+    plant(bands, 300, 200, v, CFG.dt)
+    res = detect(bands, mask, CFG)
+    assert len(res.finds) == 1
+    f = res.finds[0]
+    assert f.far and len(f.blobs) == 4
+    assert abs(f.speed_m_s - 1500) < 15 and 85 < f.heading_deg < 95
+
+
+def test_large_object_is_found():
+    bands, mask = scene(n=600)
+    plant(bands, 300, 300, (-10.0, 15.0), CFG.dt, sigma=6.0)  # about 150 m across
+    res = detect(bands, mask, CFG)
+    assert len(res.finds) == 1 and max(b.area for b in res.finds[0].blobs.values()) > 100

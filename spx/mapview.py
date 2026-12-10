@@ -252,7 +252,7 @@ class MapView(QWidget):
         p.drawRect(rect)
         label = ("rebuilt", "as captured", "frame only")[self.frame_mode]
         p.setFont(QFont(self.font().family(), 9))
-        self._text(p, rect.bottomLeft() + QPointF(0, 16), f"{label} · 800 m · F to switch", HOT)
+        self._text(p, rect.bottomLeft() + QPointF(0, 16), f"{label} · {f.get('metres', 800)} m · F to switch", HOT)
 
     def _paint_finds(self, p):
         framed = self.frame and QRectF(self._screen(*self.frame["nw"]),

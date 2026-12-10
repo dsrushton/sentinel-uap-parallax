@@ -13,14 +13,14 @@ from scipy import ndimage
 
 from .config import BANDS
 
-HALF = 40  # a crop is 80 x 80 px = 800 m
+HALF = 40  # a crop is 80 x 80 px = 800 m, or bigger when the copies are further apart
 RGB = ("red", "green", "blue")
 
 
-def crop(img: np.ndarray, r0: int, c0: int) -> np.ndarray:
-    out = np.zeros((2 * HALF, 2 * HALF), np.float32)
+def crop(img: np.ndarray, r0: int, c0: int, half: int = HALF) -> np.ndarray:
+    out = np.zeros((2 * half, 2 * half), np.float32)
     rs, cs = max(r0, 0), max(c0, 0)
-    re, ce = min(r0 + 2 * HALF, img.shape[0]), min(c0 + 2 * HALF, img.shape[1])
+    re, ce = min(r0 + 2 * half, img.shape[0]), min(c0 + 2 * half, img.shape[1])
     if re > rs and ce > cs:
         out[rs - r0:re - r0, cs - c0:ce - c0] = img[rs:re, cs:ce]
     return out

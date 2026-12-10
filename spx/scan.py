@@ -111,7 +111,7 @@ def _record(f: Find, i: int, to_ll, transform) -> dict:
         "row": round(f.row, 2), "col": round(f.col, 2), "bands": len(f.blobs),
         "speed": round(f.speed_m_s, 1), "heading": round(f.heading_deg, 1),
         "span": round(f.span_px, 2), "resid": round(f.resid_px, 2), "score": round(f.score, 3),
-        "noise": round(f.noise, 2),
+        "noise": round(f.noise, 2), "far": f.far,
         "overlay": round(f.overlay, 2), "overlay_before": round(f.overlay_before, 2),
         "blobs": {k: {"dr": round(b.row - f.row, 2), "dc": round(b.col - f.col, 2),
                       "peak": round(b.peak, 1), "area": b.area} for k, b in f.blobs.items()},
@@ -129,12 +129,13 @@ def _save_crops(path, bands: dict[str, np.ndarray], f: Find, cfg: DetectConfig) 
             offs[b] = (f.vel_px_s[0] * dt[b], f.vel_px_s[1] * dt[b])
     cr = f.row + np.mean([o[0] for o in offs.values()])
     cc = f.col + np.mean([o[1] for o in offs.values()])
-    r0, c0 = int(round(cr)) - render.HALF, int(round(cc)) - render.HALF
+    half = max(render.HALF, int(f.span_px / 2) + 20)  # room for copies that are far apart
+    r0, c0 = int(round(cr)) - half, int(round(cc)) - half
     # offsets relative to the crop centre, so the rebuilt object lands in the middle
-    rel = np.array([[f.row + offs[b][0] - (r0 + render.HALF), f.col + offs[b][1] - (c0 + render.HALF)]
+    rel = np.array([[f.row + offs[b][0] - (r0 + half), f.col + offs[b][1] - (c0 + half)]
                     for b in BANDS], np.float32)
-    np.savez_compressed(path, offsets=rel, origin=np.array([r0, c0]),
-                        **{b: render.crop(bands[b], r0, c0).astype(np.uint16) for b in BANDS})
+    np.savez_compressed(path, offsets=rel, origin=np.array([r0, c0]), half=half,
+                        **{b: render.crop(bands[b], r0, c0, half).astype(np.uint16) for b in BANDS})
 
 
 def scan_scene(scene: dict, cfg: DetectConfig, use_cache: bool = False) -> dict | None:

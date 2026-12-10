@@ -41,6 +41,7 @@ class Find:
     noise: float = 1.0  # local noise over the scene's typical noise; 1 is calm open water
     overlay: float = 0.0  # how well the copies match once laid on top of each other (0 to 1)
     overlay_before: float = 0.0  # the same match as captured; high means nothing really moved
+    far: bool = False  # found by the far search (copies too far apart to group)
 
     @property
     def speed_m_s(self) -> float:
@@ -209,6 +210,81 @@ def overlay_match(bands: dict[str, np.ndarray], f: Find) -> tuple[float, float]:
     return match(raw, (slice(None), slice(None))), match(moved, c0)
 
 
+def far_search(blobs: list[Blob], taken: set[int], cfg: DetectConfig) -> list[Find]:
+    """Very fast objects. Their copies land hundreds of pixels apart, too far to be grouped
+    as neighbours. Take strong spots that appear in one band only (nothing from another band
+    at the same place), pair a blue one with a red one up to `far_radius` away, and keep the
+    pair when green and near-infrared spots sit where a straight flight puts them."""
+    dt = cfg.dt
+    strong = [b for b in blobs if b.peak >= cfg.far_z and id(b) not in taken]
+    if len(strong) < 4:
+        return []
+    per = {n: [b for b in strong if b.band == n] for n in BANDS}
+    if any(not v for v in per.values()):
+        return []
+    pts = {n: np.array([[b.row, b.col] for b in v]) for n, v in per.items()}
+    trees = {n: cKDTree(p) for n, p in pts.items()}
+    # one band only: no spot from any other band within min_span of it
+    alone = {}
+    for n in BANDS:
+        ok = np.ones(len(per[n]), bool)
+        for m in BANDS:
+            if m != n:
+                near = trees[m].query_ball_point(pts[n], cfg.min_span)
+                ok &= np.array([len(x) == 0 for x in near])
+        alone[n] = ok
+    out = []
+    t_red = dt["red"] - dt["blue"]
+    for i, near in enumerate(trees["red"].query_ball_point(pts["blue"], cfg.far_radius)):
+        if not alone["blue"][i]:
+            continue
+        for j in near:
+            if not alone["red"][j]:
+                continue
+            step = pts["red"][j] - pts["blue"][i]
+            if np.hypot(*step) <= cfg.group_radius:
+                continue  # near enough that the ordinary grouping has already judged it
+            best = {"blue": per["blue"][i], "red": per["red"][j]}
+            for n in ("nir", "green"):
+                want = pts["blue"][i] + step * (dt[n] - dt["blue"]) / t_red
+                d, k = trees[n].query(want)
+                if d <= cfg.far_tol and alone[n][k]:
+                    best[n] = per[n][k]
+            if len(best) < len(BANDS):
+                continue
+            p0, v, rms = fit(best, dt)
+            if rms > cfg.max_resid:
+                continue
+            peak = min(b.peak for b in best.values())
+            score = np.exp(-rms / 1.5) * min(1.0, np.log10(max(peak, 1.0)) / 1.5)
+            out.append(Find(float(p0[0]), float(p0[1]), best, (float(v[0]), float(v[1])), rms,
+                            float(np.hypot(*step)), float(score), far=True))
+    return out
+
+
+def extend(f: Find, blobs: list[Blob], cfg: DetectConfig) -> None:
+    """A find with a band missing: follow its line out to where the missing copy should be,
+    however far that is, and take the spot there if there is one."""
+    dt = cfg.dt
+    for name in BANDS:
+        if name in f.blobs:
+            continue
+        want = (f.row + f.vel_px_s[0] * dt[name], f.col + f.vel_px_s[1] * dt[name])
+        near = [b for b in blobs if b.band == name
+                and abs(b.row - want[0]) <= 2 * cfg.far_tol and abs(b.col - want[1]) <= 2 * cfg.far_tol]
+        if not near:
+            continue
+        trial = dict(f.blobs)
+        trial[name] = max(near, key=lambda b: b.peak)
+        p0, v, rms = fit(trial, dt)
+        if rms <= cfg.max_resid:
+            pts = np.array([[b.row, b.col] for b in trial.values()])
+            f.blobs, f.row, f.col = trial, float(p0[0]), float(p0[1])
+            f.vel_px_s, f.resid_px = (float(v[0]), float(v[1])), rms
+            f.span_px = float(np.max(np.linalg.norm(pts[:, None] - pts[None], axis=2)))
+            f.far = True
+
+
 def detect(bands: dict[str, np.ndarray], mask: np.ndarray, cfg: DetectConfig) -> Result:
     blobs: list[Blob] = []
     counts, thrs, noise = {}, {}, {}
@@ -224,17 +300,24 @@ def detect(bands: dict[str, np.ndarray], mask: np.ndarray, cfg: DetectConfig) ->
             bb = find_blobs(z, name, t, cfg.max_blob_area)
         counts[name], thrs[name] = len(bb), t
         blobs.extend(bb)
-    finds, surface = [], 0
+    raw, surface, taken = [], 0, set()
     for g in group(blobs, cfg.group_radius):
         m = measure(g, cfg)
         if m == "surface":
             surface += 1
         elif m is not None:
-            i, j = int(m.row) // cfg.noise_tile, int(m.col) // cfg.noise_tile
-            m.noise = float(max(n[min(max(i, 0), n.shape[0] - 1), min(max(j, 0), n.shape[1] - 1)]
-                                for n in noise.values()))
-            m.overlay_before, m.overlay = overlay_match(bands, m)
-            if m.overlay >= cfg.min_overlay and m.overlay > m.overlay_before:
-                finds.append(m)
+            if len(m.blobs) < len(BANDS):
+                extend(m, blobs, cfg)
+            raw.append(m)
+            taken.update(id(b) for b in m.blobs.values())
+    raw.extend(far_search(blobs, taken, cfg))
+    finds = []
+    for m in raw:
+        i, j = int(m.row) // cfg.noise_tile, int(m.col) // cfg.noise_tile
+        m.noise = float(max(n[min(max(i, 0), n.shape[0] - 1), min(max(j, 0), n.shape[1] - 1)]
+                            for n in noise.values()))
+        m.overlay_before, m.overlay = overlay_match(bands, m)
+        if m.overlay >= cfg.min_overlay and m.overlay > m.overlay_before:
+            finds.append(m)
     finds.sort(key=lambda f: -f.score)
     return Result(finds, surface, counts, thrs)

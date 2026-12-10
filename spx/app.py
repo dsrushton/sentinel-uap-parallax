@@ -410,7 +410,8 @@ class Window(QMainWindow):
         crops = {b: z[b].astype(np.float32) for b in BANDS}
         offs = {b: tuple(z["offsets"][k]) for k, b in enumerate(BANDS)}
         self.cap.set(render.captured(crops))
-        self.cap.arrow = (render.HALF + offs["blue"][1], render.HALF + offs["blue"][0], f["heading"])
+        half = crops["blue"].shape[0] // 2
+        self.cap.arrow = (half + offs["blue"][1], half + offs["blue"][0], f["heading"])
         self.reb.set(render.rebuilt(crops, offs, zoom=6))
         for b in BANDS:
             self.mono[b].set(render.mono(crops, b))
@@ -438,7 +439,8 @@ class Window(QMainWindow):
                          + f"{air.get('known_within_150km', 0)} tracked within 150 km"))
         rows += [
             ("Measured", f"{f['speed']:.0f} m/s on {f['heading']:.0f}° (apparent)"),
-            ("Copies", f"{f['bands']} of 4 bands, {f['span'] * 10:.0f} m end to end"),
+            ("Copies", f"{f['bands']} of 4 bands, {f['span'] * 10:.0f} m end to end"
+                       + (" (far search)" if f.get("far") else "")),
             ("Line fit", f"{f['resid'] * 10:.0f} m off a straight line"),
             ("Overlay", f"{f.get('overlay', 0):.2f} match once rebuilt "
                         f"({f.get('overlay_before', 0):.2f} as captured)"),
@@ -462,7 +464,7 @@ class Window(QMainWindow):
             def ll(row, col):
                 lon, lat = to_ll.transform(T[2] + T[0] * col, T[5] + T[4] * row)
                 return lat, lon
-            frame = {"nw": ll(r0, c0), "se": ll(r0 + 2 * render.HALF, c0 + 2 * render.HALF),
+            frame = {"nw": ll(r0, c0), "se": ll(r0 + 2 * half, c0 + 2 * half), "metres": 20 * half,
                      "rebuilt": qimage(render.natural(crops, offs)),
                      "captured": qimage(render.natural(crops))}
         self.map.set_frame(frame)
