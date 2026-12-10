@@ -19,10 +19,10 @@ flight-tracking history to see whether a known aircraft was there.
 **American Airlines flight 787**, a Boeing 777-200ER (N782AN), 16 km off the Virginia Beach
 oceanfront on 25 July 2025.
 
-| | Speed | Heading | Height |
-|---|---|---|---|
-| Measured from the colour copies | **239 m/s (465 kt)** | 291° | 32,800 ft |
-| Reported by the aircraft itself | 244 m/s (474 kt) | 268° | 30,000 ft |
+| | Speed | Heading |
+|---|---|---|
+| Measured from the colour copies | **239 m/s (465 kt)** | 291° |
+| Reported by the aircraft itself | 244 m/s (474 kt) at 30,000 ft | 268° |
 
 The orange frame on the map is the aircraft exactly as the satellite captured it: a red
 copy, a green copy and a blue copy, 240 m end to end, in a true-colour picture of the sea.
@@ -30,45 +30,35 @@ Bottom left is the same thing enlarged. Beside it is the aircraft rebuilt, with 
 copies laid back on top of each other: one white aircraft shape.
 
 The two speeds agree to within 2%. The headings differ because height also pushes the
-copies apart, along the satellite's direction of travel. That is useful: knowing the
-aircraft's real speed and direction, the leftover push gives its height from the picture
-alone. It comes out at 32,800 ft against 30,000 ft reported.
-
-A second airliner checks out the same way: **American Airlines 1738**, a Boeing 737-800
-(N831NN), 84 km south-south-east of Virginia Beach on 17 August 2025. Measured 206 m/s and
-36,700 ft; reported 247 m/s and 35,250 ft. (Its measured speed is lower because it was
-flying against the height push.)
+copies apart, along the satellite's direction of travel: about 97 m/s worth for 9.1 km of
+altitude here.
 
 ## A detection that matches nothing
 
 ![Unidentified object detected 57 km off Virginia Beach](docs/unidentified.png)
 
 **Two objects, 700 m apart, 57 km east-south-east of Virginia Beach** on 29 August 2025,
-both heading west. And a second pair on 25 July 2025, 3.6 km apart and about 70 km
-north-east of Virginia Beach, both heading east.
+both heading west.
 
-| Date | | Speed | Heading | Nearest tracked aircraft |
-|---|---|---|---|---|
-| 29 Aug | Object 1 (pictured) | **138 m/s (268 kt)** | 265° | 46 km |
-| 29 Aug | Object 2 | **130 m/s (253 kt)** | 268° | 45 km |
-| 25 Jul | Object 1 | **265 m/s (515 kt)** | 79° | 49 km |
-| 25 Jul | Object 2 | **260 m/s (505 kt)** | 93° | 49 km |
+| | Speed | Heading |
+|---|---|---|
+| Object 1 | **138 m/s (268 kt)** | 265° |
+| Object 2 | **130 m/s (253 kt)** | 268° |
 
-No aircraft was broadcasting its position anywhere near them, although 60 to 90 others were
-being tracked in the region at those moments, low and slow ones included. Each object is
-only a few pixels across, clean in all four bands. Their height is unknown, so these speeds
-are apparent: part of each could be height.
+No aircraft was broadcasting its position within 45 km of them, although about 60 others
+were being tracked in the region at that moment, low and slow ones included. Each object is
+only a few pixels across, clean in all four bands.
 
-What this does and does not show: real things were in the air, moving in pairs, and not
+What this does and does not show: two real things were in the air, moving together, and not
 announcing themselves. The area is next to the Navy's W-72 training range, and military
-aircraft often fly without broadcasting, so jets in formation is the ordinary
+aircraft often fly without broadcasting, so two jets in formation is the ordinary
 explanation. Nothing here rules that in or out.
 
 ## What has been scanned
 
-As of 10 December 2026, for July and August 2025: 19 scenes of the coastal box (the beach
-out to about 50 km) and 37 scenes of a wider box over the offshore training area. Six were
-skipped for cloud. The rest gave six objects: the two airliners and the two pairs above.
+As of 10 December 2026: 19 scenes of the coastal box (the beach out to about 50 km) from
+July and August 2025. Three were skipped for cloud. The rest gave the three objects above.
+A wider scan of the offshore training area is under way.
 
 ## How it works
 
@@ -82,10 +72,7 @@ skipped for cloud. The rest gave six objects: the two airliners and the two pair
 5. **Rebuild.** Move each band back along the measured offset. A real object gets sharper
    when its copies are overlaid; a wave or cloud edge gets worse, and is dropped.
 6. **Follow the line outward** for very fast objects, whose copies can land kilometres apart.
-7. **Get the direction right.** The satellite's camera is twelve strips side by side, and
-   alternate strips record the bands in opposite order. The scene's geometry file says which
-   strip a find is on, so its heading can be turned round where needed.
-8. **Look up the flight.** Name the aircraft from public tracking history, or record how far
+7. **Look up the flight.** Name the aircraft from public tracking history, or record how far
    away the nearest tracked aircraft was.
 
 ## Running it
@@ -106,10 +93,7 @@ captured.
 
 - **Speed is apparent.** Real speed and height both spread the copies apart, and one pass
   cannot separate them. Speed across the satellite's track is real; speed along it is mixed
-  with height, at about 9.6 m/s per kilometre. With a flight match the two can be split,
-  which is how the heights above were worked out.
-- **Heights run a little high** (4% and 9% on the two airliners). Aircraft report pressure
-  altitude, which reads low in warm air, and the band timings are not yet calibrated.
+  with height.
 - **Small things are dots.** Pixels are 10 m. An airliner has a shape; a fighter-sized
   object is a few pixels; anything smaller is one bright pixel with a speed.
 - **One look every few days**, mid-morning local time, and only when it is clear.
@@ -117,15 +101,13 @@ captured.
   57 times in 60; at 10 times, 42 in 60.
 - **No flight match is not proof of anything.** Tracking history only holds aircraft that
   broadcast and were heard.
-- A find within about 600 m of a strip edge gets both possible headings.
+- Band timings in `spx/config.py` are approximate and not yet calibrated.
 
 ## Layout
 
 - `spx/detect.py` the finder (numpy and scipy only, no I/O)
 - `spx/scan.py` reads the search box from the cloud files and saves finds
 - `spx/adsb.py` flight lookup from adsb.lol history files
-- `spx/geometry.py` sensor strip, corrected heading and height check from the scene's
-  geometry file
 - `spx/render.py` as-captured and rebuilt pictures
 - `spx/app.py`, `spx/mapview.py`, `spx/tiles.py` the desktop app and its map
 - `spx/synth.py` plants synthetic objects with a known speed, for tests
