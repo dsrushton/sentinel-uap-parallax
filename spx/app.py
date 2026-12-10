@@ -11,7 +11,7 @@ import sys
 import numpy as np
 from PySide6.QtCore import QDate, QPointF, QProcess, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygonF
-from PySide6.QtWidgets import (QApplication, QComboBox, QDateEdit, QFrame, QGridLayout,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDateEdit, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
                                QPlainTextEdit, QPushButton, QSlider, QSpinBox, QSplitter,
                                QVBoxLayout, QWidget)
@@ -43,6 +43,10 @@ QPushButton {{ background: {PANEL2}; border: 1px solid {LINE}; border-radius: 6p
 QPushButton:hover {{ color: {FG}; }}
 QPushButton:checked {{ color: {FG}; border-color: #5d6068; background: #2b2d32; }}
 QPushButton:disabled {{ color: {MUTE}; }}
+QCheckBox {{ spacing: 8px; padding: 4px 0; }}
+QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid #5d6068; border-radius: 4px;
+  background: {PANEL2}; }}
+QCheckBox::indicator:checked {{ background: {HOT}; border-color: {HOT}; }}
 QComboBox, QDateEdit, QSpinBox {{ background: {PANEL2}; border: 1px solid {LINE};
   border-radius: 6px; padding: 4px 8px; }}
 QComboBox QAbstractItemView {{ background: {PANEL2}; selection-background-color: #2b2d32; }}
@@ -234,6 +238,8 @@ class Window(QMainWindow):
         v.addLayout(top)
 
         self.list = QListWidget()
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.list.setTextElideMode(Qt.ElideRight)
         self.list.currentRowChanged.connect(self.show_find)
         v.addWidget(self.list, 1)
 
@@ -335,7 +341,15 @@ class Window(QMainWindow):
                       "B: imagery on / off &nbsp;·&nbsp; Home: search area")
         keys.setStyleSheet(f"color:{MUTE};font-size:11.5px")
         keys.setWordWrap(True)
+        self.star = QCheckBox("Compelling")
+        self.star.setToolTip("Tick to put this find in the compelling folder, untick to take it out.")
+        self.star.clicked.connect(self.mark)
+        self.star_note = QLabel()
+        self.star_note.setStyleSheet(f"color:{MUTE};font-size:11.5px")
+        self.star_note.setWordWrap(True)
         cv.addWidget(self.title)
+        cv.addWidget(self.star)
+        cv.addWidget(self.star_note)
         cv.addWidget(self.facts)
         cv.addStretch(1)
         cv.addWidget(keys)
@@ -350,6 +364,11 @@ class Window(QMainWindow):
     def reload(self):
         self.results = sorted(load_results(), key=lambda r: r["datetime"], reverse=True)
         link_passes(self.results)
+        labels = compelling.load_labels()
+        for r in self.results:  # your label if there is one, the rules otherwise
+            for f in r["finds"]:
+                f["_why"] = compelling.effective(r, f, labels)
+                f["_mark"] = compelling.label_for(r, f, labels)
         # The same object can be found twice: in two search areas, or in two overlapping
         # tiles of one pass. Keep the first and drop the repeats.
         seen: dict[str, list] = {}
@@ -405,8 +424,7 @@ class Window(QMainWindow):
         self.list.blockSignals(True)
         self.list.clear()
         for r, f in self.rows:
-            it = QListWidgetItem(f"{self.label(f)}\n{r['datetime'][:10]}  ·  {f['speed']:.0f} m/s on "
-                                 f"{self.heading(f)}  ·  {from_home(f['lat'], f['lon']).split(' of ')[0]}")
+            it = QListWidgetItem(self.item_text(r, f))
             self.list.addItem(it)
         self.list.blockSignals(False)
         total = sum(len(r["finds"]) for r in self.results)
@@ -419,6 +437,10 @@ class Window(QMainWindow):
             self.list.setCurrentRow(0)
         else:
             self.show_find(-1)
+
+    def item_text(self, r, f) -> str:
+        return (f"{self.label(f)}\n{r['datetime'][:10]}  ·  {f['speed']:.0f} m/s on "
+                f"{self.heading(f)}  ·  {from_home(f['lat'], f['lon']).split(' of ')[0]}")
 
     def heading(self, f) -> str:
         if f.get("heading_certain", False):
@@ -442,8 +464,8 @@ class Window(QMainWindow):
             t["hot"] = "hot"
         if f.get("other_pass"):
             t["twice"] = "seen twice"
-        if compelling.reasons(f):
-            t["compelling"] = "★"
+        if f.get("_why"):
+            t = {"compelling": "compelling", **t}
         return t
 
     def label(self, f) -> str:
@@ -491,6 +513,9 @@ class Window(QMainWindow):
                 p.marks, p.arrow = [], None
                 p.set(None)
             self.title.setText("No finds to show")
+            self.star.setEnabled(False)
+            self.star.setChecked(False)
+            self.star_note.setText("")
             self.facts.setText("")
             self.map.set_frame(None)
             self.show_date()
@@ -530,9 +555,15 @@ class Window(QMainWindow):
             rows.append(("Aircraft", "none broadcasting here<br>"
                          + (f"nearest tracked one {near:.0f} km away<br>" if near is not None else "")
                          + f"{air.get('known_within_150km', 0)} tracked within 150 km"))
-        why = compelling.reasons(f)
-        if why:
-            rows.append(("Compelling", "<br>".join(f"<b>{k}</b>: {v}" for k, v in why.items())))
+        why = f.get("_why") or {}
+        self.star.setEnabled(True)
+        self.star.setChecked(bool(why))
+        auto = compelling.reasons(f)
+        self.star_note.setText(
+            ("; ".join(f"{k}: {v}" for k, v in why.items()) if why else "")
+            + {True: "  (ticked by you)" if not auto else "",
+               False: "unticked by you" + (f"; the rules said {', '.join(auto)}" if auto else ""),
+               None: "" if why else "not flagged by the rules"}[f.get("_mark")])
         strip = f.get("strip")
         check = f.get("height_check")
         if check:
@@ -618,6 +649,26 @@ class Window(QMainWindow):
         self.show_date()
         self.map.go_to(f["lat"], f["lon"], max(self.map.z, 13) if self._zoom_on_pick else None)
         self.cap.update()
+
+    def mark(self, ticked: bool):
+        """You ticked or unticked Compelling: save the label and update the folder."""
+        row = self.list.currentRow()
+        if not 0 <= row < len(self.rows):
+            return
+        r, f = self.rows[row]
+        # a label that only repeats what the rules say is not kept as an override
+        auto = bool(compelling.reasons(f))
+        compelling.set_label(r, f, None if ticked == auto and f.get("_mark") is not None else ticked)
+        f["_mark"] = compelling.label_for(r, f)
+        f["_why"] = compelling.effective(r, f)
+        if f["_why"]:
+            compelling.write_folder(r, f, f["_why"])
+        else:
+            compelling.unselect(r, f)
+        self.list.item(row).setText(self.item_text(r, f))
+        self._zoom_on_pick = False
+        self.show_find(row)
+        self._zoom_on_pick = True
 
     def redraw_captured(self):
         if getattr(self, "_crops", None) is not None:

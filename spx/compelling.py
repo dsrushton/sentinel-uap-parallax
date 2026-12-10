@@ -13,7 +13,12 @@ and at least one of these holds. The list is meant to be changed as we learn wha
     twice   turned up again in another satellite's pass
 
 Each compelling find gets a folder under data/compelling/ named by when, where and why. It
-stays in its day folder too. Nothing here is ever deleted by the program.
+stays in its day folder too.
+
+Your own judgement overrides the rules. Ticking or unticking "Compelling" on a find in the
+app is saved in data/compelling/labels.json: a yes puts the find in the folder whatever the
+rules say, a no takes it out (its folder is moved to data/compelling/_unselected/, never
+deleted). Those yes and no labels are the start of a training set for what is interesting.
 """
 
 from __future__ import annotations
@@ -70,11 +75,102 @@ def reasons(f: dict) -> dict[str, str]:
     return out
 
 
-def folder_name(res: dict, f: dict, why: dict) -> str:
+def labels_file() -> Path:
+    return store.COMPELLING / "labels.json"
+
+
+def load_labels() -> list[dict]:
+    try:
+        return json.loads(labels_file().read_text())
+    except (OSError, ValueError):
+        return []
+
+
+def _same(lab: dict, res: dict, f: dict) -> bool:
+    """Labels are tied to a place in a pass, not to a find's number, which changes when a
+    scene is searched again."""
+    return (lab["scene"] == res["scene"] and abs(lab["lat"] - f["lat"]) < 0.002
+            and abs(lab["lon"] - f["lon"]) < 0.002)
+
+
+def label_for(res: dict, f: dict, labels: list[dict] | None = None) -> bool | None:
+    """True or False if you have marked this find by hand, else None."""
+    for lab in (load_labels() if labels is None else labels):
+        if _same(lab, res, f):
+            return bool(lab["compelling"])
+    return None
+
+
+def set_label(res: dict, f: dict, value: bool | None) -> None:
+    """Record a hand label (None removes it), keeping what the rules said at the time."""
+    from datetime import datetime
+    labels = [lab for lab in load_labels() if not _same(lab, res, f)]
+    if value is not None:
+        labels.append({"scene": res["scene"], "datetime": res["datetime"], "lat": f["lat"],
+                       "lon": f["lon"], "compelling": bool(value),
+                       "rules_said": sorted(reasons(f)), "speed": f["speed"],
+                       "marked": datetime.now().isoformat(timespec="seconds")})
+    labels_file().parent.mkdir(parents=True, exist_ok=True)
+    labels_file().write_text(json.dumps(labels, indent=1))
+
+
+def effective(res: dict, f: dict, labels: list[dict] | None = None) -> dict[str, str]:
+    """Why this find is in the compelling set, or {} if it is not: your label if you gave
+    one, the rules otherwise."""
+    mark = label_for(res, f, labels)
+    if mark is False:
+        return {}
+    why = reasons(f)
+    if mark is True and not why:
+        why = {"picked": "marked compelling by hand"}
+    return why
+
+
+def _prefix(res: dict, f: dict) -> str:
     t = res["datetime"]
     ns, ew = ("N" if f["lat"] >= 0 else "S"), ("E" if f["lon"] >= 0 else "W")
-    return (f"{t[:10]}_{t[11:13]}{t[14:16]}_{abs(f['lat']):.3f}{ns}_{abs(f['lon']):.3f}{ew}"
-            f"__{'-'.join(why)}")
+    return f"{t[:10]}_{t[11:13]}{t[14:16]}_{abs(f['lat']):.3f}{ns}_{abs(f['lon']):.3f}{ew}"
+
+
+def folder_name(res: dict, f: dict, why: dict) -> str:
+    return f"{_prefix(res, f)}__{'-'.join(why)}"
+
+
+def unselect(res: dict, f: dict, root: Path | None = None) -> None:
+    """Take a find's folder out of the compelling set without deleting it."""
+    root = root or store.COMPELLING
+    if not root.exists():
+        return
+    for d in root.glob(f"{_prefix(res, f)}__*"):
+        dest = root / "_unselected" / d.name
+        dest.parent.mkdir(exist_ok=True)
+        if dest.exists():
+            shutil.rmtree(dest)  # an older unselected copy of the same folder
+        shutil.move(str(d), str(dest))
+
+
+def write_folder(res: dict, f: dict, why: dict, root: Path | None = None) -> Path:
+    root = root or store.COMPELLING
+    name = folder_name(res, f, why)
+    for old in root.glob(f"{_prefix(res, f)}__*") if root.exists() else ():
+        if old.name != name:  # the reasons changed: keep the folder, under its new name
+            old.rename(root / name)
+    d = root / name
+    d.mkdir(parents=True, exist_ok=True)
+    for kind in ("", "_heat"):
+        src = store.find_file(res, f["n"], kind)
+        if src.exists():
+            shutil.copy2(src, d / f"crops{kind}.npz")
+    try:
+        picture(res, f, why).save(d / "picture.png", optimize=True)
+    except Exception as e:
+        (d / "picture_failed.txt").write_text(f"{type(e).__name__}: {e}\n")
+    (d / "details.json").write_text(json.dumps({
+        "why": why, "marked_by_hand": label_for(res, f),
+        "found_in": f"{res.get('_day', '')}/{res['key']}", "scene": res["scene"],
+        "datetime": res["datetime"], "area": res["aoi"],
+        "find": {k: v for k, v in f.items() if not k.startswith("_")}}, indent=1))
+    return d
 
 
 def heat_layers(res: dict, f: dict, origin, size: int) -> dict[str, np.ndarray]:
@@ -120,32 +216,25 @@ def picture(res: dict, f: dict, why: dict) -> Image.Image:
 
 
 def sync(results: list[dict] | None = None, root: Path | None = None) -> list[str]:
-    """Write a folder for every compelling find. Existing folders are refreshed; none are
-    removed, so hand-picked ones and renamed ones stay."""
+    """Bring the compelling folder in line with the rules and your labels. Folders are
+    written or refreshed; ones you unticked are moved to _unselected; none are deleted."""
     root = root or store.COMPELLING
     results = results if results is not None else store.load_results()
     from .annotate import link_passes
     link_passes(results)
+    labels = load_labels()
     done, seen = [], set()
     for res in sorted(results, key=lambda r: r["datetime"]):
         for f in res["finds"]:
-            why = reasons(f)
             spot = (res["datetime"][:10], round(f["lat"], 2), round(f["lon"], 2))
-            if not why or spot in seen:  # the same object found in two areas: keep one
+            if spot in seen:  # the same object found in two areas: handle it once
+                continue
+            why = effective(res, f, labels)
+            if not why:
+                if label_for(res, f, labels) is False:
+                    seen.add(spot)
+                    unselect(res, f, root)
                 continue
             seen.add(spot)
-            d = root / folder_name(res, f, why)
-            d.mkdir(parents=True, exist_ok=True)
-            for kind in ("", "_heat"):
-                src = store.find_file(res, f["n"], kind)
-                if src.exists():
-                    shutil.copy2(src, d / f"crops{kind}.npz")
-            try:
-                picture(res, f, why).save(d / "picture.png", optimize=True)
-            except Exception as e:
-                (d / "picture_failed.txt").write_text(f"{type(e).__name__}: {e}\n")
-            (d / "details.json").write_text(json.dumps({
-                "why": why, "found_in": f"{res.get('_day', '')}/{res['key']}", "scene": res["scene"],
-                "datetime": res["datetime"], "area": res["aoi"], "find": f}, indent=1))
-            done.append(d.name)
+            done.append(write_folder(res, f, why, root).name)
     return done

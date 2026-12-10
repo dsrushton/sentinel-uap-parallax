@@ -61,3 +61,24 @@ def test_what_counts_as_compelling():
     assert reasons({**base, "cross_m_s": 420.0, "aircraft": {"match": {"callsign": "X"}}}) == {}   # a flight explains it
     assert reasons({**base, "cross_m_s": 420.0, "wind": {"drifting": True}}) == {}                 # drifting
     assert reasons({**base, "cross_m_s": 420.0, "aircraft": {"error": "403"}}) == {}               # not checked yet
+
+
+def test_hand_labels_override_the_rules(tmp_path, monkeypatch):
+    from spx import compelling, store
+    monkeypatch.setattr(store, "COMPELLING", tmp_path)
+    res = {"scene": "S2B_X", "key": "S2B_X__w72", "datetime": "2026-10-28T15:53:00Z", "aoi": "w72",
+           "_dir": str(tmp_path / "none"), "finds": []}
+    plain = {"n": 0, "lat": 36.5, "lon": -75.2, "speed": 150.0, "cross_m_s": 100.0,
+             "blobs": {b: {"peak": 30.0} for b in "bgrn"}, "aircraft": {"match": None}}
+    hot = {**plain, "n": 1, "lat": 36.7, "heat": {"swir22": {"found": True, "vs_red": 6.0}}}
+    assert compelling.effective(res, plain) == {} and "hot" in compelling.effective(res, hot)
+    compelling.set_label(res, plain, True)      # you tick an ordinary one
+    compelling.set_label(res, hot, False)       # you untick one the rules flagged
+    assert "picked" in compelling.effective(res, plain) and compelling.effective(res, hot) == {}
+    moved = {**plain, "lat": 36.5004}           # found again a few metres off: same label
+    assert compelling.label_for(res, moved) is True
+    labels = compelling.load_labels()
+    assert {(l["compelling"], tuple(l["rules_said"])) for l in labels} == {(True, ()), (False, ("hot",))}
+    d = compelling.write_folder(res, hot, {"hot": "x"}, tmp_path)
+    compelling.unselect(res, hot, tmp_path)
+    assert not d.exists() and (tmp_path / "_unselected" / d.name / "details.json").exists()

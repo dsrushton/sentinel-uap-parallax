@@ -90,6 +90,11 @@ None of this removes a find. It adds labels.
   can be renamed, annotated or added by hand.
 - Raw scene pixels are NOT kept. The app scans without saving them. `--cache` on the command
   line still exists for a tuning session, but it is not the normal way to work.
+- **Hand labels win.** Ticking or unticking "Compelling" on a find in the app is saved in
+  `data/compelling/labels.json` (yes and no, with what the rules said at the time). A yes
+  puts the find in the folder whatever the rules say; a no moves its folder to
+  `data/compelling/_unselected/`. Labels are tied to a place in a pass, not a find number,
+  so they survive a rescan. These labels are the start of a training set: do not discard them.
 - What counts as compelling is one function, `compelling.reasons`: no flight match, not
   drifting with the wind, and fast, curved, hot, cold, still or seen twice. The labels are
   expected to change as we go.
