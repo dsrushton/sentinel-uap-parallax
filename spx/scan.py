@@ -185,6 +185,11 @@ def scan_scene(scene: dict, cfg: DetectConfig, use_cache: bool = False) -> dict 
                      "scanned": datetime.now(timezone.utc).isoformat(timespec="seconds")},
         "finds": recs,
     }
+    try:  # which sensor strip each find is on: turns reversed headings round
+        from .geometry import annotate
+        annotate(out, scene, cfg)
+    except Exception as e:
+        out["geometry_error"] = f"{type(e).__name__}: {e}"
     DETECTIONS.mkdir(parents=True, exist_ok=True)
     (DETECTIONS / f"{key}.json").write_text(json.dumps(out, indent=1))
     return out

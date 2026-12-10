@@ -378,7 +378,7 @@ class Window(QMainWindow):
         self.list.clear()
         for r, f in self.rows:
             it = QListWidgetItem(f"{self.label(f)}\n{r['datetime'][:10]}  ·  {f['speed']:.0f} m/s on "
-                                 f"{f['heading']:.0f}°  ·  {from_home(f['lat'], f['lon']).split(' of ')[0]}")
+                                 f"{self.heading(f)}  ·  {from_home(f['lat'], f['lon']).split(' of ')[0]}")
             self.list.addItem(it)
         self.list.blockSignals(False)
         total = sum(len(r["finds"]) for r in self.results)
@@ -391,6 +391,11 @@ class Window(QMainWindow):
             self.list.setCurrentRow(0)
         else:
             self.show_find(-1)
+
+    def heading(self, f) -> str:
+        if f.get("heading_certain", False):
+            return f"{f['heading']:.0f}°"
+        return f"{f['heading']:.0f}° or {(f['heading'] + 180) % 360:.0f}°"
 
     def label(self, f) -> str:
         m = (f.get("aircraft") or {}).get("match")
@@ -472,10 +477,18 @@ class Window(QMainWindow):
             rows.append(("Aircraft", "none broadcasting here<br>"
                          + (f"nearest tracked one {near:.0f} km away<br>" if near is not None else "")
                          + f"{air.get('known_within_150km', 0)} tracked within 150 km"))
+        strip = f.get("strip")
+        check = f.get("height_check")
+        if check:
+            rows.append(("Height", f"{check['from_copies_ft']:,.0f} ft worked out from the copies"
+                                   f"<br>{check['reported_ft']:,} ft reported by the aircraft"))
         rows += [
             ("Speed", f"<span style='color:{HOT};font-size:17px;font-weight:650'>{f['speed']:.0f} m/s</span>"
-                      f" &nbsp;({f['speed'] * 1.944:.0f} kt)<br>heading {f['heading']:.0f}°, "
+                      f" &nbsp;({f['speed'] * 1.944:.0f} kt)<br>heading {self.heading(f)}, "
                       f"measured from the copies"),
+            ("Sensor strip", (f"{strip['number']} of 12, {'blue' if strip['blue_first'] else 'red'} recorded first"
+                              + ("" if strip["certain"] else "<br>near a strip edge: heading may be reversed"))
+                             if strip else "not worked out: heading may be reversed"),
             ("Copies", f"{f['bands']} of 4 bands, {f['span'] * 10:.0f} m end to end"
                        + (" (far search)" if f.get("far") else "")),
             ("Line fit", f"{f['resid'] * 10:.0f} m off a straight line"),
