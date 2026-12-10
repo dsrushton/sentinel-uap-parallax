@@ -42,6 +42,9 @@ class Find:
     overlay: float = 0.0  # how well the copies match once laid on top of each other (0 to 1)
     overlay_before: float = 0.0  # the same match as captured; high means nothing really moved
     far: bool = False  # found by the far search (copies too far apart to group)
+    curved: bool = False  # the copies sit on a bend, not a straight line
+    accel_px_s2: float = 0.0  # size of the bend, as an apparent acceleration
+    line_resid_px: float = 0.0  # how far the copies miss a straight line
 
     @property
     def speed_m_s(self) -> float:
@@ -150,6 +153,41 @@ def fit(blobs: dict[str, Blob], dt: dict[str, float]):
     return coef[0], coef[1], rms
 
 
+def fit_curve(blobs: dict[str, Blob], dt: dict[str, float]):
+    """Least squares p(t) = p0 + v t + a t^2 / 2. Returns p0, v, a, RMS residual (px)."""
+    t = np.array([dt[b] for b in blobs])
+    p = np.array([[bl.row, bl.col] for bl in blobs.values()])
+    A = np.stack([np.ones_like(t), t, 0.5 * t * t], axis=1)
+    coef, *_ = np.linalg.lstsq(A, p, rcond=None)
+    rms = float(np.sqrt(((p - A @ coef) ** 2).sum(axis=1).mean()))
+    return coef[0], coef[1], coef[2], rms
+
+
+def curved_find(best: dict[str, Blob], span: float, line_rms: float,
+                cfg: DetectConfig) -> Find | None:
+    """Copies that miss a straight line: keep them when all four sit, in band order, on a
+    smooth bend. That is what a turn or a hard acceleration within the second looks like."""
+    if len(best) < len(BANDS) or min(b.peak for b in best.values()) < cfg.curve_z:
+        return None
+    dt = cfg.dt
+    order = sorted(best, key=lambda n: dt[n])
+    pts = np.array([[best[n].row, best[n].col] for n in order])
+    chord = pts[-1] - pts[0]
+    along = (pts - pts[0]) @ chord / max(float(chord @ chord), 1e-9)
+    if np.any(np.diff(along) <= 0):
+        return None  # not in band order along the track: unrelated spots
+    p0, v, a, rms = fit_curve(best, dt)
+    if rms > cfg.curve_resid:
+        return None
+    t_end = dt[order[-1]] - dt[order[0]]
+    mean_v = chord / t_end  # average over the second; the bend is reported separately
+    peak = min(b.peak for b in best.values())
+    score = np.exp(-rms / 1.5) * min(1.0, np.log10(max(peak, 1.0)) / 1.5)
+    return Find(float(pts[0][0]), float(pts[0][1]), best, (float(mean_v[0]), float(mean_v[1])),
+                rms, span, float(score), curved=True, accel_px_s2=float(np.hypot(*a)),
+                line_resid_px=line_rms)
+
+
 def measure(g: list[Blob], cfg: DetectConfig) -> Find | str | None:
     """A Find, or "surface" for a set whose copies coincide, or None for anything else."""
     if len(g) > cfg.max_group:
@@ -166,13 +204,14 @@ def measure(g: list[Blob], cfg: DetectConfig) -> Find | str | None:
         return "surface"
     p0, v, rms = fit(best, cfg.dt)
     if rms > cfg.max_resid:
-        return None
+        return curved_find(best, span, rms, cfg)
     peak = min(b.peak for b in best.values())  # the faintest copy sets how sure we are
     if len(best) < len(BANDS) and peak < cfg.z_thr_3band:
         return None  # faint specks line up in three bands by chance; four rarely do
     score = (len(best) / 4) * np.exp(-rms / 1.5) * min(1.0, np.log10(max(peak, 1.0)) / 1.5)
+    bend = float(np.hypot(*fit_curve(best, cfg.dt)[2])) if len(best) == len(BANDS) else 0.0
     return Find(float(p0[0]), float(p0[1]), best, (float(v[0]), float(v[1])),
-                rms, span, float(score))
+                rms, span, float(score), line_resid_px=rms, accel_px_s2=bend)
 
 
 def overlay_match(bands: dict[str, np.ndarray], f: Find) -> tuple[float, float]:

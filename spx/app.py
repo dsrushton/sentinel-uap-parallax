@@ -20,6 +20,7 @@ from pyproj import Transformer
 
 from . import render, search
 from .config import AOIS, BANDS, BAND_NAMES, DEFAULT_AOI, ROOT
+from .annotate import link_passes
 from .mapview import MapView, from_home
 from .scan import FINDS, load_results
 
@@ -214,6 +215,15 @@ class Window(QMainWindow):
         self.match_mode = "all"
         top.addLayout(row)
 
+        top.addWidget(h2("Kind"))
+        self.kind = QComboBox()
+        for text, key in (("All kinds", "all"), ("Curved tracks", "curved"),
+                          ("Standing still or drifting", "still"), ("Hot in infrared", "hot"),
+                          ("Seen in two passes", "twice")):
+            self.kind.addItem(text, key)
+        self.kind.currentIndexChanged.connect(self.refill)
+        top.addWidget(self.kind)
+
         self.speed_lab = h2("Apparent speed")
         top.addWidget(self.speed_lab)
         self.speed = QSlider(Qt.Horizontal)
@@ -330,6 +340,7 @@ class Window(QMainWindow):
 
     def reload(self):
         self.results = sorted(load_results(), key=lambda r: r["datetime"], reverse=True)
+        link_passes(self.results)
         # The same object can be found twice: in two search areas, or in two overlapping
         # tiles of one pass. Keep the first and drop the repeats.
         seen: dict[str, list] = {}
@@ -377,8 +388,10 @@ class Window(QMainWindow):
         def match_ok(f):
             m = bool((f.get("aircraft") or {}).get("match"))
             return self.match_mode == "all" or m == (self.match_mode == "matched")
+        kind = self.kind.currentData()
         self.rows = [(r, f) for r in self.results if key in (None, r["key"])
-                     for f in r["finds"] if f["bands"] >= need and f["speed"] >= lo and match_ok(f)]
+                     for f in r["finds"] if f["bands"] >= need and f["speed"] >= lo and match_ok(f)
+                     and (kind == "all" or kind in self.tags(f))]
         self.rows.sort(key=lambda rf: -rf[1]["score"])
         self.list.blockSignals(True)
         self.list.clear()
@@ -403,11 +416,31 @@ class Window(QMainWindow):
             return f"{f['heading']:.0f}°"
         return f"{f['heading']:.0f}° or {(f['heading'] + 180) % 360:.0f}°"
 
+    HOT = 2.0  # heat band this many times brighter than red; matched aircraft run 0.3 to 0.9
+
+    def tags(self, f) -> dict[str, str]:
+        """What stands out about a find: key for the Kind filter, words for the list."""
+        t = {}
+        matched = bool((f.get("aircraft") or {}).get("match"))
+        if f.get("curved"):
+            t["curved"] = "curved track"
+        if (f.get("wind") or {}).get("drifting"):
+            t["still"] = "drifts with the wind"
+        elif f.get("hover") and not matched:
+            t["still"] = "along the track only"
+        heat = max((v.get("vs_red") or 0 for v in (f.get("heat") or {}).values()), default=0)
+        if heat >= self.HOT:
+            t["hot"] = "hot"
+        if f.get("other_pass"):
+            t["twice"] = "seen twice"
+        return t
+
     def label(self, f) -> str:
         m = (f.get("aircraft") or {}).get("match")
+        extra = "".join(f" · {w}" for w in self.tags(f).values())
         if m:
-            return " ".join(x for x in (m.get("callsign"), m.get("type_code")) if x) or m["hex"]
-        return "Unidentified"
+            return (" ".join(x for x in (m.get("callsign"), m.get("type_code")) if x) or m["hex"]) + extra
+        return ("Not checked" if "error" in (f.get("aircraft") or {"error": 1}) else "Unidentified") + extra
 
     def show_date(self):
         d = self.date
@@ -489,6 +522,34 @@ class Window(QMainWindow):
         if check:
             rows.append(("Height", f"{check['from_copies_ft']:,.0f} ft worked out from the copies"
                                    f"<br>{check['reported_ft']:,} ft reported by the aircraft"))
+        if f.get("curved"):
+            rows.append(("Track", f"<b>curved</b>: misses a straight line by {f['line_resid'] * 10:.0f} m,"
+                                  f"<br>a bend of about {f['accel']:.0f} m/s² ({f['accel'] / 9.81:.0f} g), apparent"))
+        elif f.get("accel"):
+            rows.append(("Track", f"straight; bend {f['accel']:.0f} m/s² at most"))
+        wind, hover = f.get("wind"), f.get("hover")
+        if wind and wind["drifting"]:
+            rows.append(("Wind", f"<b>fits drifting with the wind</b> at {wind['height_ft']:,.0f} ft"
+                                 f"<br>wind there {wind['wind_m_s']:.0f} m/s from {wind['wind_from_deg']}°,"
+                                 f" off by {wind['mismatch_m_s']:.0f} m/s<br>cloud, contrail or balloon"))
+        elif wind:
+            rows.append(("Wind", f"not drifting: closest fit is off by {wind['mismatch_m_s']:.0f} m/s"))
+        if hover and not m:
+            rows.append(("Along track", f"copies offset straight along the satellite's track."
+                                        f"<br>Standing still at {hover['height_ft']:,.0f} ft, or flying"
+                                        f" along the track"))
+        heat = f.get("heat")
+        if heat:
+            rows.append(("Infrared", "<br>".join(
+                f"{'1.6' if k == 'swir16' else '2.2'} µm: {v['sigma']:.0f}σ"
+                + (f", {v['vs_red']:.1f} × its red" if v.get("vs_red") is not None else "")
+                for k, v in heat.items())
+                + ("<br><b>hot</b>: matched aircraft run 0.3 to 0.9" if "hot" in self.tags(f) else "")))
+        op = f.get("other_pass")
+        if op:
+            rows.append(("Other pass", f"something {op['km_off']:.0f} km from where it would be"
+                                       f"<br>{abs(op['minutes']):.0f} min {'later' if op['minutes'] > 0 else 'earlier'}"
+                                       f" ({op['satellite']})"))
         rows += [
             ("Speed", f"<span style='color:{HOT};font-size:17px;font-weight:650'>{f['speed']:.0f} m/s</span>"
                       f" &nbsp;({f['speed'] * 1.944:.0f} kt)<br>heading {self.heading(f)}, "
@@ -549,7 +610,7 @@ class Window(QMainWindow):
         self.queue = [
             ["search", "--aoi", aoi, "--start", self.d0.date().toString("yyyy-MM-dd"),
              "--end", self.d1.date().toString("yyyy-MM-dd"), "--max-cloud", str(self.cloud.value())],
-            ["scan", "--aoi", aoi],
+            ["scan", "--aoi", aoi, "--cache"],  # keep the pixels: re-runs need no download
         ]
         self.log.clear()
         self.go.setEnabled(False)

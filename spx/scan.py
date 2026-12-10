@@ -115,6 +115,8 @@ def _record(f: Find, i: int, to_ll, transform) -> dict:
         "speed": round(f.speed_m_s, 1), "heading": round(f.heading_deg, 1),
         "span": round(f.span_px, 2), "resid": round(f.resid_px, 2), "score": round(f.score, 3),
         "noise": round(f.noise, 2), "far": f.far,
+        "curved": f.curved, "accel": round(f.accel_px_s2 * PIXEL_M, 1),
+        "line_resid": round(f.line_resid_px, 2),
         "overlay": round(f.overlay, 2), "overlay_before": round(f.overlay_before, 2),
         "blobs": {k: {"dr": round(b.row - f.row, 2), "dc": round(b.col - f.col, 2),
                       "peak": round(b.peak, 1), "area": b.area} for k, b in f.blobs.items()},
@@ -185,13 +187,12 @@ def scan_scene(scene: dict, cfg: DetectConfig, use_cache: bool = False) -> dict 
                      "scanned": datetime.now(timezone.utc).isoformat(timespec="seconds")},
         "finds": recs,
     }
-    try:  # which sensor strip each find is on: turns reversed headings round
-        from .geometry import annotate
-        annotate(out, scene, cfg)
-    except Exception as e:
-        out["geometry_error"] = f"{type(e).__name__}: {e}"
+    from .annotate import annotate, write  # strip and heading, hover, wind, heat
+    failed = annotate(out, scene)
+    if failed:
+        out["annotate_errors"] = failed
     DETECTIONS.mkdir(parents=True, exist_ok=True)
-    (DETECTIONS / f"{key}.json").write_text(json.dumps(out, indent=1))
+    write(DETECTIONS / f"{key}.json", out)
     return out
 
 

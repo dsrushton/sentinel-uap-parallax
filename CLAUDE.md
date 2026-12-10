@@ -25,17 +25,25 @@ compare the measured heading with the heading the aircraft reported. A match tha
 roughly opposite means the strip assignment or the order rule is wrong. Stop and look before
 trusting any heading.
 
-Evidence so far (10 December 2026):
+Evidence so far (10 December 2026): eight matched aircraft on four strips, both kinds,
+every heading right and every height within about 10%.
 
-| Check | Result |
-|---|---|
-| AAL787, Boeing 777, 25 Jul 2025, strip 1 (blue first) | measured 291°, reported 268°. Agrees; shape in the picture points north-west too |
-| AAL1738, Boeing 737, 17 Aug 2025, strip 12 (red first) | measured 116° after turning round, reported 141°. Agrees. Blue-first would give 296° and need an impossible 46 km of height to explain |
-| Clouds, 4 Aug 2025 scene, 79 patches on strips 1 to 4 | red copy north of blue on every odd-strip patch, south of blue on every even-strip patch. No exceptions |
+| Flight | Type | Strip | Heading measured / reported | Height from copies / reported |
+|---|---|---|---|---|
+| AAL787, 25 Jul 2025 | Boeing 777 | 1 (blue first) | 291° / 268° | 32,800 / 30,000 ft |
+| AAL1738, 17 Aug 2025 | Boeing 737 | 12 (red first) | 116° / 141° | 36,700 / 35,250 ft |
+| BISON45, 28 Oct 2026 | V-22 Osprey | 11 (blue first) | 92° / 101° | 5,400 / 5,100 ft |
+| N918BA, 28 Oct 2026 | Icon A5 | 11 (blue first) | 206° / 203° | 300 / 150 ft |
+| AAL2641, 28 Oct 2026 | Boeing 737 | 11 (blue first) | 160° / 175° | 35,100 / 34,650 ft |
+| AAL533, 10 Nov 2026 | Boeing 737 | 10 (red first) | 14° / 12° | 26,700 / 29,000 ft |
+| PDT5799, 17 Nov 2026 | Embraer 145 | 1 (blue first) | 22° / 21° | 12,400 / 14,125 ft |
+| EVC4, 17 Nov 2026 | King Air | 11 (blue first) | 112° / 124° | 5,300 / 4,450 ft |
 
-Not yet checked by a known aircraft: strips 2 and 3, where the four unmatched objects are
-(25 July pair on strip 2, 29 August pair on strip 3). The cloud check covers those strips;
-no airliner has yet.
+Plus the cloud test: 4 Aug 2025 scene, 79 cloud patches on strips 1 to 4, red copy north of
+blue on every odd-strip patch and south on every even-strip patch.
+
+Not yet checked by a known aircraft: strips 2 to 9. Many unmatched objects are on strips 2
+to 5. The cloud check covers strips 1 to 4.
 
 Known weak points:
 
@@ -45,9 +53,29 @@ Known weak points:
 - Band timings in `spx/config.py` are from memory. Heights worked out from matched aircraft
   run 4% to 9% high; part of that is pressure altitude reading low in warm air.
 
+## What is worked out about each find (`spx annotate` redoes it for saved finds)
+
+None of this removes a find. It adds labels.
+
+- **Curved track** (`detect.py`): four copies that miss a straight line but sit on a smooth
+  bend. Needs a bend of roughly 150 m/s2 or more to count; gentler bends pass as straight
+  and carry a bend figure.
+- **Along the track only / hover** (`geometry.py`): no sideways speed, the rest pointing the
+  way height pushes. Reads as standing still at a height, OR flying straight along the
+  track. AAL533 did exactly that and read as "standing still at 107,000 ft". Never state
+  hover as fact.
+- **Wind** (`wind.py`): fits or does not fit something drifting with the wind at some
+  height. Fits have so far been cirrus scraps, contrail pieces and small clouds.
+- **Infrared** (`heat.py`): brightness in the 1.6 and 2.2 micrometre bands against the red
+  copy. Matched aircraft run 0.3 to 0.9. Not heat by itself: sunlit paint reflects there too.
+  The geometry file predicts where these copies land, and the 777 was exactly there.
+- **Seen in two passes** (`annotate.py`): only for things that would have moved under 30 km
+  between passes. Faster objects cannot be followed, and triangulating is not attempted.
+
 ## Other things to know
 
-- adsb.lol sometimes refuses a half-hour history file. adsb.fi serves the same format
-  (uncompressed); the finder does not fall back to it on its own yet.
+- Flight history is tried from adsb.lol, airplanes.live and adsb.fi in turn; any one can
+  refuse a file. A find whose lookup failed shows "Not checked", not "Unidentified".
+- Scans started before 10 December 2026 used the finder without the curved-track search.
 - The W-72 box in `spx/config.py` is approximate, drawn from memory.
 - The front page (`README.md`) is deliberately simple. Do not rewrite it for small changes.

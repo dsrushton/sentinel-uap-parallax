@@ -18,7 +18,11 @@ import numpy as np
 from .config import DATA
 
 DIR = DATA / "adsb"
-URL = "https://adsb.lol/globe_history/{d:%Y/%m/%d}/heatmap/{slot:02d}.bin.ttf"
+# The same half-hour files are published by several trackers. Any one can refuse a file,
+# so they are tried in turn.
+SOURCES = ("https://adsb.lol/globe_history", "https://globe.airplanes.live/globe_history",
+           "https://globe.adsb.fi/globe_history")
+TAIL = "/{d:%Y/%m/%d}/heatmap/{slot:02d}.bin.ttf"
 MAGIC = 0xE7F7C9D
 
 
@@ -27,10 +31,22 @@ def fetch(when: dt.datetime):
     path = DIR / f"{when:%Y-%m-%d}_{slot:02d}.bin.ttf"
     if not path.exists():
         DIR.mkdir(parents=True, exist_ok=True)
-        req = urllib.request.Request(URL.format(d=when, slot=slot),
-                                     headers={"User-Agent": "Parallax/0.1 (research)"})
-        with urllib.request.urlopen(req, timeout=300) as r:
-            path.write_bytes(r.read())
+        last = None
+        for src in SOURCES:
+            try:
+                req = urllib.request.Request(src + TAIL.format(d=when, slot=slot),
+                                             headers={"User-Agent": "Parallax/0.1 (research)"})
+                with urllib.request.urlopen(req, timeout=300) as r:
+                    data = r.read()
+            except Exception as e:
+                last = e
+                continue
+            if data[:2] != b"\x1f\x8b":  # some serve it unpacked
+                data = gzip.compress(data, 1)
+            path.write_bytes(data)
+            break
+        else:
+            raise last
     return path
 
 

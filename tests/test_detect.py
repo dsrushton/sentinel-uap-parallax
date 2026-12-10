@@ -72,3 +72,29 @@ def test_large_object_is_found():
     plant(bands, 300, 300, (-10.0, 15.0), CFG.dt, sigma=6.0)  # about 150 m across
     res = detect(bands, mask, CFG)
     assert len(res.finds) == 1 and max(b.area for b in res.finds[0].blobs.values()) > 100
+
+
+def plant_curved(bands, row, col, vel, acc, dt, amp=400.0):
+    from spx.synth import plant
+    for name in bands:  # one band at a time, each at its place on the bend
+        t = dt[name]
+        r = row + vel[0] * t + 0.5 * acc[0] * t * t
+        c = col + vel[1] * t + 0.5 * acc[1] * t * t
+        plant(bands, r, c, (0, 0), dt, amp=amp, only=(name,))
+
+
+def test_turning_object_is_kept_as_a_curved_track():
+    bands, mask = scene(n=600)
+    plant_curved(bands, 300, 250, (0.0, 25.0), (30.0, 0.0), CFG.dt)  # 250 m/s, bending 300 m/s2
+    res = detect(bands, mask, CFG)
+    assert len(res.finds) == 1
+    f = res.finds[0]
+    assert f.curved and len(f.blobs) == 4
+    assert f.line_resid_px > CFG.max_resid and f.resid_px < CFG.curve_resid
+    assert abs(f.accel_px_s2 * 10 - 300) < 40
+
+
+def test_straight_object_is_not_called_curved():
+    bands, mask = scene()
+    plant(bands, 200, 150, (-12.0, 18.0), CFG.dt)
+    assert not detect(bands, mask, CFG).finds[0].curved

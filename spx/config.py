@@ -56,7 +56,13 @@ class DetectConfig:
     far_tol: float = 1.5  # px; how close the middle copies must sit to the straight line
     min_bands: int = 3
     min_span: float = 4.0  # px between the furthest colour copies; less is a ship or boat
-    max_resid: float = 1.5  # px; the copies must sit on a straight line in band order
+    max_resid: float = 1.5  # px; nearer than this to a straight line counts as straight
+    # Curved tracks: copies that miss a straight line but sit on a smooth bend (turning or
+    # accelerating within the second). Kept as their own kind, not thrown away.
+    curve_resid: float = 0.6  # px; how close all four copies must sit to the bend
+    curve_z: float = 12.0  # every copy must be at least this strong
+    hover_cross: float = 8.0  # m/s; sideways speed below this, with the rest along the
+    #                           satellite's track, reads as standing still at height
     mask_min_hole: int = 3000  # px; non-water patches smaller than this count as water
     mask_erode: int = 10  # px kept clear of coast and cloud edges
 

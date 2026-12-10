@@ -26,7 +26,7 @@ def main(argv=None) -> None:
     s.add_argument("--cache", action="store_true",
                    help="keep the pixels in data/cache (about 100 MB a scene) for re-runs")
 
-    sub.add_parser("geometry", help="redo strip, heading and height check for saved finds")
+    sub.add_parser("annotate", help="redo strip, heading, hover, wind and heat for saved finds")
 
     s = sub.add_parser("app", help="open the desktop app")
     s.add_argument("--snapshot", help="save a picture of the window to this file and quit")
@@ -65,8 +65,8 @@ def main(argv=None) -> None:
             print(f"  {s['id']}: cloud {out['window_cloud']:.0%}, {len(out['finds'])} finds, "
                   f"{out['surface_objects']} on the surface, {time.time() - t:.0f}s", flush=True)
 
-    elif a.cmd == "geometry":
-        from .geometry import annotate_all
+    elif a.cmd == "annotate":
+        from .annotate import annotate_all
         print("\n".join(annotate_all()))
 
     elif a.cmd == "app":

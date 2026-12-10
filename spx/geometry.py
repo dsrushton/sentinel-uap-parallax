@@ -27,7 +27,8 @@ from pyproj import Transformer
 from .config import DATA, DetectConfig
 
 META = DATA / "meta"
-BAND_ID = {"blue": 1, "green": 2, "red": 3, "nir": 7}  # the geometry file's band numbers
+BAND_ID = {"blue": 1, "green": 2, "red": 3, "nir": 7,  # the geometry file's band numbers
+           "swir16": 11, "swir22": 12}  # the two heat-sensitive bands (20 m pixels)
 EDGE_M = 600.0  # nearer than this to a strip edge, the strip is not certain
 
 
@@ -50,7 +51,7 @@ def load(scene_id: str, href: str) -> dict:
     strips: dict[int, dict] = {}
     for g in root.iter("Viewing_Incidence_Angles_Grids"):
         b, d = int(g.get("bandId")), int(g.get("detectorId"))
-        if b not in (BAND_ID["blue"], BAND_ID["red"]):
+        if b not in BAND_ID.values():
             continue
         zen = np.array([[float(x) for x in row.text.split()] for row in g.find("Zenith/Values_List")])
         azi = np.array([[float(x) for x in row.text.split()] for row in g.find("Azimuth/Values_List")])
@@ -72,7 +73,16 @@ def _strip_table(geo: dict) -> list[dict]:
         ok = np.isfinite(de)
         if not ok.any():
             continue
-        out.append({"strip": d, "ok": ok, "de": float(np.nanmean(de)), "dn": float(np.nanmean(dn))})
+        # Where each other band's copy falls along the blue-to-red line (blue 0, red 1).
+        frac = {}
+        for name, b in BAND_ID.items():
+            if b in bands:
+                e = float(np.nanmean(bands[b][0] - bands[BAND_ID["blue"]][0]))
+                n = float(np.nanmean(bands[b][1] - bands[BAND_ID["blue"]][1]))
+                frac[name] = round((e * float(np.nanmean(de)) + n * float(np.nanmean(dn)))
+                                   / (float(np.nanmean(de)) ** 2 + float(np.nanmean(dn)) ** 2), 3)
+        out.append({"strip": d, "ok": ok, "de": float(np.nanmean(de)), "dn": float(np.nanmean(dn)),
+                    "frac": frac})
     if not out:
         return out
     # Along-track direction, from the look differences (they all lie along the track).
@@ -108,7 +118,8 @@ def locate(geo: dict, x: float, y: float) -> dict | None:
     if best is None:
         return None
     return {"strip": best["strip"], "certain": bool(margin >= EDGE_M),
-            "edge_m": None if math.isinf(margin) else round(margin), "de": best["de"], "dn": best["dn"]}
+            "edge_m": None if math.isinf(margin) else round(margin), "de": best["de"], "dn": best["dn"],
+            "frac": best["frac"]}
 
 
 def annotate(result: dict, scene: dict, cfg: DetectConfig | None = None) -> bool:
@@ -134,7 +145,7 @@ def annotate(result: dict, scene: dict, cfg: DetectConfig | None = None) -> bool
         # pointing south means blue first (as the finder assumes); north means red first.
         blue_first = loc["dn"] < 0
         f["strip"] = {"number": loc["strip"], "blue_first": blue_first,
-                      "certain": loc["certain"], "edge_m": loc["edge_m"]}
+                      "certain": loc["certain"], "edge_m": loc["edge_m"], "frac": loc["frac"]}
         f["heading"] = raw if blue_first else round((raw + 180) % 360, 1)
         f["heading_certain"] = loc["certain"]
         # Height push in the corrected frame: apparent m/s added per km of height.
@@ -142,6 +153,21 @@ def annotate(result: dict, scene: dict, cfg: DetectConfig | None = None) -> bool
         pe, pn = -loc["de"] / tau * 1000, -loc["dn"] / tau * 1000
         f["height_push"] = {"m_s_per_km": round(math.hypot(pe, pn), 2),
                             "toward_deg": round(math.degrees(math.atan2(pe, pn)) % 360, 1)}
+        # Split the apparent speed into the part along the push (speed and height mixed)
+        # and the part across it (real sideways speed, whatever the height).
+        k = math.hypot(pe, pn)
+        ae = f["speed"] * math.sin(math.radians(f["heading"]))
+        an = f["speed"] * math.cos(math.radians(f["heading"]))
+        along = (ae * pe + an * pn) / k
+        cross = (ae * pn - an * pe) / k
+        f["along_m_s"], f["cross_m_s"] = round(along, 1), round(cross, 1)
+        # Hover: nothing sideways, and the rest points the way height pushes. Height can
+        # only push one way, so an object "moving" the other way along the track is moving.
+        f["hover"] = None
+        if loc["certain"] and abs(cross) <= cfg.hover_cross and along > 0:
+            # The same picture comes from something flying straight along the track, so
+            # this is "could be standing still", never "is".
+            f["hover"] = {"height_ft": round(along / k * 3280.84, -2)}
         m = (f.get("aircraft") or {}).get("match")
         if m and m.get("track_deg") is not None and loc["certain"]:
             ae, an = (f["speed"] * math.sin(math.radians(f["heading"])),
@@ -154,25 +180,3 @@ def annotate(result: dict, scene: dict, cfg: DetectConfig | None = None) -> bool
             f["height_check"] = {"from_copies_ft": round(h_km * 3280.84, -2),
                                  "reported_ft": m["alt_ft"]}
     return True
-
-
-def annotate_all() -> list[str]:
-    """Run `annotate` over every saved scan result. Returns a line per find for the log."""
-    from .scan import DETECTIONS
-    from .search import load as load_scenes
-    scenes = {f"{s['id']}__{s['aoi']}": s for s in load_scenes().values()}
-    lines = []
-    for p in sorted(DETECTIONS.glob("*.json")):
-        res = json.loads(p.read_text())
-        if not res["finds"] or res["key"] not in scenes:
-            continue
-        annotate(res, scenes[res["key"]])
-        p.write_text(json.dumps(res, indent=1))
-        for f in res["finds"]:
-            s = f.get("strip") or {}
-            lines.append(f"{res['datetime'][:10]} {res['aoi']:8s} strip {s.get('number')} "
-                         f"{'blue first' if s.get('blue_first') else 'red first '} "
-                         f"{'certain' if f.get('heading_certain') else 'UNSURE '} "
-                         f"heading {f['heading_raw']:.0f} -> {f['heading']:.0f}  "
-                         f"{f.get('height_check', '')}")
-    return lines
