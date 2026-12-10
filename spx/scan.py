@@ -59,9 +59,12 @@ def read_scene(scene: dict, use_cache: bool = False):
     key = f"{scene['id']}__{scene['aoi']}"
     cache = CACHE / f"{key}.npz"
     if use_cache and cache.exists():
-        z = np.load(cache)
-        return ({b: z[b].astype(np.float32) for b in BANDS}, z["scl"],
-                rasterio.Affine(*z["transform"]), str(z["crs"]))
+        try:
+            z = np.load(cache)
+            return ({b: z[b].astype(np.float32) for b in BANDS}, z["scl"],
+                    rasterio.Affine(*z["transform"]), str(z["crs"]))
+        except Exception:  # a half-written file from an interrupted run: fetch it again
+            cache.unlink(missing_ok=True)
     bbox = AOIS[scene["aoi"]]
     with rasterio.Env(**GDAL_ENV):
         with rasterio.open(scene["assets"]["blue"]) as ds:

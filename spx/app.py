@@ -461,7 +461,7 @@ class Window(QMainWindow):
                 ("Aircraft", " ".join(x for x in (m.get("maker"), m.get("type")) if x) or "type unknown"),
                 ("Flight", f"{m.get('callsign') or '?'} · {m.get('registration') or m['hex']}"
                            + (f"<br>{m['owner']}" if m.get("owner") else "")),
-                ("Tracked", f"{m['alt_ft']:,} ft, {m['speed_m_s']:.0f} m/s"
+                ("Tracked", f"{m['alt_ft']:,} ft, {m['speed_m_s']:.0f} m/s ({m['speed_m_s'] * 1.944:.0f} kt)"
                             + (f" on {m['track_deg']:.0f}°" if m.get("track_deg") is not None else "")
                             + f"<br>{m['km']:.1f} km from the find"),
             ]
@@ -473,7 +473,9 @@ class Window(QMainWindow):
                          + (f"nearest tracked one {near:.0f} km away<br>" if near is not None else "")
                          + f"{air.get('known_within_150km', 0)} tracked within 150 km"))
         rows += [
-            ("Measured", f"{f['speed']:.0f} m/s on {f['heading']:.0f}° (apparent)"),
+            ("Speed", f"<span style='color:{HOT};font-size:17px;font-weight:650'>{f['speed']:.0f} m/s</span>"
+                      f" &nbsp;({f['speed'] * 1.944:.0f} kt)<br>heading {f['heading']:.0f}°, "
+                      f"measured from the copies"),
             ("Copies", f"{f['bands']} of 4 bands, {f['span'] * 10:.0f} m end to end"
                        + (" (far search)" if f.get("far") else "")),
             ("Line fit", f"{f['resid'] * 10:.0f} m off a straight line"),
