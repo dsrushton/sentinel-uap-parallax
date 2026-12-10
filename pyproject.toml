@@ -1,0 +1,24 @@
+[project]
+name = "spx"
+version = "0.1.0"
+description = "Sentinel-2 band-parallax search for aircraft and UAP off Virginia Beach"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+  "numpy",
+  "scipy",
+  "rasterio",
+  "pystac-client",
+  "pillow",
+  "pyproj",
+  "pyside6>=6.12.1",
+]
+
+[project.scripts]
+spx = "spx.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = ["pytest"]

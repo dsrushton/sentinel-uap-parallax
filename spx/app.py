@@ -1,0 +1,445 @@
+"""The desktop app: browse finds, see each one as captured and rebuilt, fetch and scan more.
+
+Searching and scanning run as child processes (`python -m spx ...`), so the window stays
+responsive and the same commands work from a terminal.
+"""
+
+from __future__ import annotations
+
+import sys
+from datetime import date, timedelta
+
+import numpy as np
+from PySide6.QtCore import QDate, QPointF, QProcess, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtWidgets import (QApplication, QComboBox, QDateEdit, QFrame, QGridLayout,
+                               QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
+                               QPlainTextEdit, QPushButton, QSlider, QSpinBox, QSplitter,
+                               QVBoxLayout, QWidget)
+
+from . import render
+from .config import AOIS, BANDS, BAND_NAMES, DEFAULT_AOI, ROOT
+from .scan import FINDS, load_results
+
+# Same palette as the CADORS map.
+BG, PANEL, PANEL2, LINE = "#141517", "#1c1d20", "#232529", "#34363c"
+FG, DIM, MUTE, ACC, HOT = "#ecebe7", "#a3a39b", "#74756f", "#3987e5", "#d95926"
+
+STYLE = f"""
+* {{ font-family: system-ui, sans-serif; font-size: 13px; color: {FG}; }}
+QMainWindow, QWidget#main {{ background: {BG}; }}
+QWidget#side {{ background: {PANEL}; border-right: 1px solid {LINE}; }}
+QLabel#h1 {{ font-size: 16px; font-weight: 650; }}
+QLabel#sub, QLabel.dim {{ color: {DIM}; font-size: 12px; }}
+QLabel#h2 {{ color: {MUTE}; font-size: 10.5px; font-weight: 600; letter-spacing: 1px; }}
+QLabel#cap {{ color: {DIM}; font-size: 12px; }}
+QLabel#big {{ font-size: 22px; font-weight: 650; }}
+QPushButton {{ background: {PANEL2}; border: 1px solid {LINE}; border-radius: 6px;
+  padding: 5px 10px; color: {DIM}; }}
+QPushButton:hover {{ color: {FG}; }}
+QPushButton:checked {{ color: {FG}; border-color: #5d6068; background: #2b2d32; }}
+QPushButton:disabled {{ color: {MUTE}; }}
+QComboBox, QDateEdit, QSpinBox {{ background: {PANEL2}; border: 1px solid {LINE};
+  border-radius: 6px; padding: 4px 8px; }}
+QComboBox QAbstractItemView {{ background: {PANEL2}; selection-background-color: #2b2d32; }}
+QListWidget {{ background: {PANEL}; border: none; border-top: 1px solid {LINE}; outline: 0; }}
+QListWidget::item {{ padding: 7px 12px; border-bottom: 1px solid #26282c; }}
+QListWidget::item:selected, QListWidget::item:hover {{ background: {PANEL2}; color: {FG}; }}
+QPlainTextEdit {{ background: {BG}; border: 1px solid {LINE}; border-radius: 6px;
+  font-family: monospace; font-size: 11.5px; color: {DIM}; }}
+QFrame#card {{ background: {PANEL}; border: 1px solid {LINE}; border-radius: 10px; }}
+QSlider::groove:horizontal {{ height: 4px; background: {LINE}; border-radius: 2px; }}
+QSlider::handle:horizontal {{ width: 14px; margin: -6px 0; border-radius: 7px; background: {ACC}; }}
+QSplitter::handle {{ background: {LINE}; }}
+"""
+
+
+def qimage(a: np.ndarray) -> QImage:
+    a = np.ascontiguousarray(a)
+    if a.ndim == 2:
+        return QImage(a.data, a.shape[1], a.shape[0], a.shape[1], QImage.Format_Grayscale8).copy()
+    return QImage(a.data, a.shape[1], a.shape[0], 3 * a.shape[1], QImage.Format_RGB888).copy()
+
+
+class Picture(QWidget):
+    """An image scaled to fit, sharp pixels, with optional marks drawn in image coordinates."""
+
+    clicked = Signal(float, float)
+
+    def __init__(self, smooth=False, min_size=120):
+        super().__init__()
+        self.img: QImage | None = None
+        self.smooth = smooth
+        self.marks: list[tuple[float, float, str, bool]] = []  # x, y, colour, selected
+        self.arrow: tuple[float, float, float] | None = None  # x, y, heading
+        self.setMinimumSize(min_size, min_size)
+
+    def set(self, a: np.ndarray | None):
+        self.img = qimage(a) if a is not None else None
+        self.update()
+
+    def _rect(self) -> QRectF:
+        s = min(self.width() / self.img.width(), self.height() / self.img.height())
+        w, h = self.img.width() * s, self.img.height() * s
+        return QRectF((self.width() - w) / 2, (self.height() - h) / 2, w, h)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        if self.img is None:
+            return
+        r = self._rect()
+        p.setRenderHint(QPainter.SmoothPixmapTransform, self.smooth)
+        p.drawImage(r, self.img)
+        p.setRenderHint(QPainter.Antialiasing)
+        s = r.width() / self.img.width()
+        for x, y, col, sel in self.marks:
+            c = QPointF(r.x() + x * s, r.y() + y * s)
+            p.setPen(QPen(QColor(FG if sel else col), 2))
+            p.setBrush(QColor(col) if sel else Qt.NoBrush)
+            p.drawEllipse(c, 7 if sel else 5, 7 if sel else 5)
+        if self.arrow:
+            x, y, hdg = self.arrow
+            c = QPointF(r.x() + x * s, r.y() + y * s)
+            t = np.radians(hdg)
+            d = QPointF(np.sin(t), -np.cos(t))
+            n = QPointF(-d.y(), d.x())
+            tip = c + d * 34
+            p.setPen(QPen(QColor(HOT), 2))
+            p.drawLine(c + d * 10, tip)
+            p.setBrush(QColor(HOT))
+            p.drawPolygon(QPolygonF([tip, tip - d * 8 + n * 4, tip - d * 8 - n * 4]))
+
+    def mousePressEvent(self, e):
+        if self.img is None:
+            return
+        r = self._rect()
+        s = r.width() / self.img.width()
+        self.clicked.emit((e.position().x() - r.x()) / s, (e.position().y() - r.y()) / s)
+
+
+def h2(text):
+    w = QLabel(text.upper())
+    w.setObjectName("h2")
+    return w
+
+
+def titled(title, widget, note=""):
+    box = QVBoxLayout()
+    box.setSpacing(4)
+    lab = QLabel(title + (f"  <span style='color:{MUTE}'>{note}</span>" if note else ""))
+    lab.setObjectName("cap")
+    box.addWidget(lab)
+    box.addWidget(widget, 1)
+    return box
+
+
+class Window(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Parallax")
+        self.resize(1500, 900)
+        self.results: list[dict] = []
+        self.rows: list[tuple[dict, dict]] = []  # (scene result, find) as listed
+        self.proc: QProcess | None = None
+        self.queue: list[list[str]] = []
+
+        split = QSplitter()
+        split.addWidget(self._side())
+        split.addWidget(self._main())
+        split.setSizes([330, 1170])
+        split.setCollapsible(0, False)
+        self.setCentralWidget(split)
+        self.reload()
+
+    # ---- layout
+
+    def _side(self):
+        side = QWidget()
+        side.setObjectName("side")
+        side.setMinimumWidth(300)
+        v = QVBoxLayout(side)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        top = QVBoxLayout()
+        top.setContentsMargins(16, 14, 16, 10)
+        top.setSpacing(6)
+        t = QLabel("Parallax")
+        t.setObjectName("h1")
+        self.count = QLabel()
+        self.count.setObjectName("sub")
+        self.count.setWordWrap(True)
+        top.addWidget(t)
+        top.addWidget(self.count)
+
+        top.addSpacing(6)
+        top.addWidget(h2("Scene"))
+        self.scene = QComboBox()
+        self.scene.currentIndexChanged.connect(self.refill)
+        top.addWidget(self.scene)
+
+        top.addWidget(h2("Colour copies"))
+        row = QHBoxLayout()
+        row.setSpacing(5)
+        self.b3 = QPushButton("3 or 4 bands")
+        self.b4 = QPushButton("All 4 bands")
+        for b in (self.b3, self.b4):
+            b.setCheckable(True)
+            b.setAutoExclusive(True)
+            b.clicked.connect(self.refill)
+            row.addWidget(b)
+        self.b3.setChecked(True)
+        top.addLayout(row)
+
+        self.speed_lab = h2("Apparent speed")
+        top.addWidget(self.speed_lab)
+        self.speed = QSlider(Qt.Horizontal)
+        self.speed.setRange(0, 300)
+        self.speed.valueChanged.connect(self.refill)
+        top.addWidget(self.speed)
+        v.addLayout(top)
+
+        self.list = QListWidget()
+        self.list.currentRowChanged.connect(self.show_find)
+        v.addWidget(self.list, 1)
+
+        get = QVBoxLayout()
+        get.setContentsMargins(16, 10, 16, 14)
+        get.setSpacing(6)
+        get.addWidget(h2("Get more scenes"))
+        g = QGridLayout()
+        g.setSpacing(5)
+        self.area = QComboBox()
+        self.area.addItems(list(AOIS))
+        self.area.setCurrentText(DEFAULT_AOI)
+        self.d0 = QDateEdit(QDate.currentDate().addMonths(-2))
+        self.d1 = QDateEdit(QDate.currentDate())
+        for d in (self.d0, self.d1):
+            d.setCalendarPopup(True)
+            d.setDisplayFormat("yyyy-MM-dd")
+        self.cloud = QSpinBox()
+        self.cloud.setRange(1, 100)
+        self.cloud.setValue(15)
+        self.cloud.setSuffix(" % cloud max")
+        g.addWidget(self.d0, 0, 0)
+        g.addWidget(self.d1, 0, 1)
+        g.addWidget(self.area, 1, 0)
+        g.addWidget(self.cloud, 1, 1)
+        get.addLayout(g)
+        self.go = QPushButton("Find and scan")
+        self.go.clicked.connect(self.fetch)
+        get.addWidget(self.go)
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setFixedHeight(92)
+        self.log.setPlaceholderText("Progress shows here. About 30 seconds a scene.")
+        get.addWidget(self.log)
+        v.addLayout(get)
+        return side
+
+    def _main(self):
+        main = QWidget()
+        main.setObjectName("main")
+        g = QGridLayout(main)
+        g.setContentsMargins(14, 12, 14, 12)
+        g.setSpacing(12)
+
+        self.cap = Picture()
+        self.reb = Picture(smooth=True)
+        g.addLayout(titled("As captured", self.cap, "the colour copies, 800 m across"), 0, 0)
+        g.addLayout(titled("Rebuilt", self.reb, "copies moved back on top of each other"), 0, 1)
+
+        strip = QHBoxLayout()
+        strip.setSpacing(8)
+        self.mono = {}
+        for b in BANDS:
+            self.mono[b] = Picture(min_size=90)
+            strip.addLayout(titled(f"{b.capitalize()}", self.mono[b], BAND_NAMES[b]))
+        g.addLayout(strip, 1, 0, 1, 2)
+
+        card = QFrame()
+        card.setObjectName("card")
+        card.setFixedWidth(340)
+        cv = QVBoxLayout(card)
+        cv.setContentsMargins(14, 12, 14, 12)
+        self.title = QLabel("No finds yet")
+        self.title.setObjectName("big")
+        self.facts = QLabel()
+        self.facts.setTextFormat(Qt.RichText)
+        self.facts.setWordWrap(True)
+        self.facts.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.over = Picture(smooth=True, min_size=200)
+        self.over.clicked.connect(self.pick_on_overview)
+        cv.addWidget(self.title)
+        cv.addWidget(self.facts)
+        cv.addSpacing(6)
+        cv.addLayout(titled("Where in the scene", self.over, "click a ring to open it"), 1)
+        g.addWidget(card, 0, 2, 2, 1)
+
+        g.setRowStretch(0, 3)
+        g.setRowStretch(1, 1)
+        g.setColumnStretch(0, 1)
+        g.setColumnStretch(1, 1)
+        return main
+
+    # ---- data
+
+    def reload(self):
+        self.results = sorted(load_results(), key=lambda r: r["datetime"], reverse=True)
+        keep = self.scene.currentData()
+        self.scene.blockSignals(True)
+        self.scene.clear()
+        n = sum(len(r["finds"]) for r in self.results)
+        self.scene.addItem(f"All scenes  ({n} finds)", None)
+        for r in self.results:
+            self.scene.addItem(f"{r['datetime'][:10]}  {r['scene'].split('_')[1]}  "
+                               f"({len(r['finds'])})", r["key"])
+        i = self.scene.findData(keep)
+        self.scene.setCurrentIndex(max(i, 0))
+        self.scene.blockSignals(False)
+        self.refill()
+
+    def refill(self):
+        key = self.scene.currentData()
+        lo = self.speed.value()
+        self.speed_lab.setText(f"APPARENT SPEED  ·  {lo} m/s AND UP" if lo else "APPARENT SPEED  ·  ANY")
+        need = 4 if self.b4.isChecked() else 3
+        self.rows = [(r, f) for r in self.results if key in (None, r["key"])
+                     for f in r["finds"] if f["bands"] >= need and f["speed"] >= lo]
+        self.rows.sort(key=lambda rf: -rf[1]["score"])
+        self.list.blockSignals(True)
+        self.list.clear()
+        for r, f in self.rows:
+            it = QListWidgetItem(f"{r['datetime'][:10]}   {f['speed']:.0f} m/s   {f['heading']:.0f}°\n"
+                                 f"{f['lat']:.4f}, {f['lon']:.4f}  ·  {f['bands']} bands")
+            self.list.addItem(it)
+        self.list.blockSignals(False)
+        total = sum(len(r["finds"]) for r in self.results)
+        self.count.setText(f"Sentinel-2 colour-copy finder, off Virginia Beach.\n"
+                           f"{len(self.rows)} of {total} finds shown, from {len(self.results)} scanned scenes.")
+        if self.rows:
+            self.list.setCurrentRow(0)
+        else:
+            self.show_find(-1)
+
+    def show_find(self, i):
+        if i < 0 or i >= len(self.rows):
+            for p in (self.cap, self.reb, self.over, *self.mono.values()):
+                p.marks, p.arrow = [], None
+                p.set(None)
+            self.title.setText("No finds to show")
+            self.facts.setText("")
+            return
+        r, f = self.rows[i]
+        z = np.load(FINDS / r["key"] / f"{f['n']}.npz")
+        crops = {b: z[b].astype(np.float32) for b in BANDS}
+        offs = {b: tuple(z["offsets"][k]) for k, b in enumerate(BANDS)}
+        self.cap.set(render.captured(crops))
+        self.cap.arrow = (render.HALF + offs["blue"][1], render.HALF + offs["blue"][0], f["heading"])
+        self.reb.set(render.rebuilt(crops, offs, zoom=6))
+        for b in BANDS:
+            self.mono[b].set(render.mono(crops, b))
+        t = r["datetime"]
+        self.title.setText(f"{f['speed']:.0f} m/s  ·  {f['heading']:.0f}°")
+        rows = [
+            ("When", f"{t[:10]} {t[11:19]} UTC"),
+            ("Where", f"{f['lat']:.5f}, {f['lon']:.5f}"),
+            ("Satellite", f"{(r.get('platform') or '').replace('sentinel-', 'Sentinel-').upper()[:11]}"
+                          f" · tile {r['scene'].split('_')[1]}"),
+            ("Copies", f"{f['bands']} of 4 bands, {f['span'] * 10:.0f} m end to end"),
+            ("Line fit", f"{f['resid'] * 10:.0f} m off a straight line"),
+            ("Score", f"{f['score']:.2f}"),
+        ]
+        for b in BANDS:
+            if b in f["blobs"]:
+                bl = f["blobs"][b]
+                rows.append((b.capitalize(), f"{bl['peak']:.0f}σ, {bl['area']} px"))
+            else:
+                rows.append((b.capitalize(), "not seen"))
+        self.facts.setText("<table cellspacing=4>" + "".join(
+            f"<tr><td style='color:{MUTE}'>{k}&nbsp;&nbsp;</td><td>{v}</td></tr>" for k, v in rows)
+            + f"</table><p style='color:{MUTE};font-size:11.5px'>Speed is apparent: real speed "
+              f"and height both stretch the copies apart, and they are not separated yet.</p>")
+        ov = FINDS / r["key"] / "overview.jpg"
+        if ov.exists():
+            img = QImage(str(ov)).convertToFormat(QImage.Format_RGB888)
+            self.over.img = img
+            step = r["window"].get("overview_step", 8)
+            self.over.marks = [(g["col"] / step, g["row"] / step, HOT, g is f) for g in r["finds"]]
+            self.over.marks.sort(key=lambda m: m[3])
+            self._over_scene, self._over_step = r, step
+            self.over.update()
+        self.cap.update()
+
+    def pick_on_overview(self, x, y):
+        r, step = getattr(self, "_over_scene", None), getattr(self, "_over_step", 8)
+        if not r:
+            return
+        best = min(r["finds"], key=lambda g: (g["col"] / step - x) ** 2 + (g["row"] / step - y) ** 2,
+                   default=None)
+        for i, (rr, ff) in enumerate(self.rows):
+            if rr is r and ff is best:
+                self.list.setCurrentRow(i)
+                return
+
+    # ---- fetching
+
+    def fetch(self):
+        aoi = self.area.currentText()
+        self.queue = [
+            ["search", "--aoi", aoi, "--start", self.d0.date().toString("yyyy-MM-dd"),
+             "--end", self.d1.date().toString("yyyy-MM-dd"), "--max-cloud", str(self.cloud.value())],
+            ["scan", "--aoi", aoi],
+        ]
+        self.log.clear()
+        self.go.setEnabled(False)
+        self.go.setText("Working…")
+        self._next()
+
+    def _next(self, *_):
+        if self.proc is not None:
+            self.reload()
+        if not self.queue:
+            self.proc = None
+            self.go.setEnabled(True)
+            self.go.setText("Find and scan")
+            return
+        args = self.queue.pop(0)
+        self.proc = QProcess(self)
+        self.proc.setWorkingDirectory(str(ROOT))
+        self.proc.setProcessChannelMode(QProcess.MergedChannels)
+        self.proc.readyReadStandardOutput.connect(self._out)
+        self.proc.finished.connect(self._next)
+        self.proc.start(sys.executable, ["-u", "-m", "spx", *args])
+
+    def _out(self):
+        text = bytes(self.proc.readAllStandardOutput()).decode(errors="replace").rstrip()
+        if text:
+            self.log.appendPlainText(text)
+            if "finds" in text:
+                self.reload_keep()
+
+    def reload_keep(self):
+        row = self.list.currentRow()
+        cur = self.rows[row] if 0 <= row < len(self.rows) else None
+        self.reload()
+        if cur:
+            for i, (r, f) in enumerate(self.rows):
+                if r["key"] == cur[0]["key"] and f["n"] == cur[1]["n"]:
+                    self.list.setCurrentRow(i)
+                    break
+
+
+def run(snapshot: str | None = None) -> None:
+    app = QApplication(sys.argv[:1])
+    app.setStyleSheet(STYLE)
+    app.setDesktopFileName("parallax")
+    w = Window()
+    w.show()
+    if snapshot:
+        from PySide6.QtCore import QTimer
+
+        def snap():
+            w.grab().save(snapshot)
+            app.quit()
+        QTimer.singleShot(400, snap)
+    sys.exit(app.exec())

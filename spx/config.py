@@ -1,0 +1,59 @@
+"""Settings. Fixed facts are module constants; tunable detection settings live in
+`DetectConfig`, which is passed in explicitly and fingerprinted into every output."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / "data"
+
+# Element 84 Earth Search. Collection-1 L2A is public COGs: no account, no egress fees.
+# L1C on the same catalogue is requester-pays JP2 (needs AWS credentials), so not used yet.
+STAC_URL = "https://earth-search.aws.element84.com/v1"
+COLLECTION = "sentinel-2-c1-l2a"
+
+# lon_min, lat_min, lon_max, lat_max (WGS84)
+AOIS = {
+    # Water off Virginia Beach, from the coast out ~50 km. Quick to scan.
+    "vb-core": (-75.90, 36.60, -75.30, 37.05),
+    # Roughly the W-72 warning area, where the 2014-15 Navy sightings happened. Approximate.
+    "w72": (-75.75, 36.20, -74.60, 37.30),
+}
+DEFAULT_AOI = "vb-core"
+
+# The four 10 m bands, by Earth Search asset key.
+BANDS = ("blue", "green", "red", "nir")
+BAND_NAMES = {"blue": "B02", "green": "B03", "red": "B04", "nir": "B08"}
+
+PIXEL_M = 10.0
+
+
+@dataclass(frozen=True)
+class DetectConfig:
+    # Approximate sensing time of each band relative to B02, seconds. Each band's detector
+    # sits at a different place on the focal plane, so it sees a point a moment later.
+    # From memory of the literature: a starting point, to be calibrated from real aircraft.
+    band_dt: tuple[tuple[str, float], ...] = (
+        ("blue", 0.0), ("nir", 0.264), ("green", 0.527), ("red", 1.005))
+    bg_size: int = 31  # local background box, px
+    z_thr: float = 8.0  # blob threshold, robust z
+    max_blob_area: int = 400  # px; bigger is cloud or glint
+    max_blobs_per_band: int = 20000  # above this the threshold is raised for that band
+    group_radius: float = 40.0  # px; ~250 m/s for 1 s plus parallax, with margin
+    max_group: int = 8  # blobs; a bigger clump is clutter
+    min_bands: int = 3
+    min_span: float = 4.0  # px between the furthest colour copies; less is a ship or boat
+    max_resid: float = 1.5  # px; the copies must sit on a straight line in band order
+    mask_min_hole: int = 3000  # px; non-water patches smaller than this count as water
+    mask_erode: int = 10  # px kept clear of coast and cloud edges
+
+    @property
+    def dt(self) -> dict[str, float]:
+        return dict(self.band_dt)
+
+    def fingerprint(self) -> str:
+        return hashlib.sha1(json.dumps(asdict(self), sort_keys=True).encode()).hexdigest()[:10]
