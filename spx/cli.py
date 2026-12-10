@@ -27,6 +27,8 @@ def main(argv=None) -> None:
                    help="keep the pixels in data/cache (about 100 MB a scene) for re-runs")
 
     sub.add_parser("annotate", help="redo strip, heading, hover, wind and heat for saved finds")
+    sub.add_parser("compelling", help="refresh the compelling folder from saved finds")
+    sub.add_parser("organise", help="move older results into a folder per search day")
 
     s = sub.add_parser("app", help="open the desktop app")
     s.add_argument("--snapshot", help="save a picture of the window to this file and quit")
@@ -67,7 +69,21 @@ def main(argv=None) -> None:
 
     elif a.cmd == "annotate":
         from .annotate import annotate_all
+        from .compelling import sync
         print("\n".join(annotate_all()))
+        print(f"{len(sync())} compelling")
+
+    elif a.cmd == "compelling":
+        from .compelling import sync
+        print("\n".join(sync()))
+
+    elif a.cmd == "organise":
+        from .store import organise
+        print("\n".join(organise()) or "nothing to move")
+
+    if a.cmd == "scan":
+        from .compelling import sync
+        print(f"{len(sync())} finds in the compelling folder", flush=True)
 
     elif a.cmd == "app":
         from .app import run

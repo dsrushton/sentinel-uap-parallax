@@ -26,7 +26,9 @@ from rasterio.windows import Window
 from scipy import ndimage
 
 from .config import BANDS, PIXEL_M
-from .scan import FINDS, GDAL_ENV
+from pathlib import Path
+
+from .scan import GDAL_ENV
 
 SWIR = {"swir16": "B11.tif", "swir22": "B12.tif"}
 HALF = 40  # patch half-size in 20 m pixels (1.6 km across)
@@ -114,7 +116,7 @@ def _visible_signal(result: dict, f: dict) -> float | None:
     """Red copy's total brightness above the sea, times pixel area (so 10 m and 20 m
     bands can be compared)."""
     try:
-        z = np.load(FINDS / result["key"] / f"{f['n']}.npz")
+        z = np.load(Path(result["_dir"]) / f"{f['n']}.npz")
     except OSError:
         return None
     a = z["red"].astype(np.float32)
@@ -175,5 +177,5 @@ def annotate(result: dict, scene: dict) -> None:
             for name, v in f["track6"]["heat_off_m"].items():
                 out[name]["off_m"] = round(math.hypot(v["along"], v["across"]), 1)
         if keep:
-            (FINDS / result["key"]).mkdir(parents=True, exist_ok=True)
-            np.savez_compressed(FINDS / result["key"] / f"{f['n']}_heat.npz", **keep)
+            Path(result["_dir"]).mkdir(parents=True, exist_ok=True)
+            np.savez_compressed(Path(result["_dir"]) / f"{f['n']}_heat.npz", **keep)

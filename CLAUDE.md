@@ -79,6 +79,21 @@ None of this removes a find. It adds labels.
 - **Seen in two passes** (`annotate.py`): only for things that would have moved under 30 km
   between passes. Faster objects cannot be followed, and triangulating is not attempted.
 
+## Where things are kept (`spx/store.py`)
+
+- `data/runs/<day the search was run>/<scene>__<area>/`: `result.json`, the crops around
+  each find, the heat patches, an overview picture. A scene searched again on a later day
+  gets a new entry under that day; the app shows the newest.
+- `data/compelling/<when>_<where>__<reasons>/`: a picture, `details.json` and copies of the
+  crops for each compelling find (`spx/compelling.py`, `spx compelling` refreshes it). The
+  find stays in its day folder too. The program never deletes from this folder, so folders
+  can be renamed, annotated or added by hand.
+- Raw scene pixels are NOT kept. The app scans without saving them. `--cache` on the command
+  line still exists for a tuning session, but it is not the normal way to work.
+- What counts as compelling is one function, `compelling.reasons`: no flight match, not
+  drifting with the wind, and fast, curved, hot, cold, still or seen twice. The labels are
+  expected to change as we go.
+
 ## Other things to know
 
 - Flight history is tried from adsb.lol, airplanes.live and adsb.fi in turn; any one can

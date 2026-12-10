@@ -23,7 +23,7 @@ from .config import DATA
 DIR = DATA / "wind"
 LEVELS = (1000, 925, 850, 700, 600, 500, 400, 300, 250, 200, 150, 100, 70, 50, 30)
 API = "https://historical-forecast-api.open-meteo.com/v1/forecast"
-FIT_M_S = 6.0  # a mismatch under this counts as drifting with the wind
+FIT_M_S = 8.0  # a mismatch under this counts as drifting with the wind
 
 
 def profile(date: str, hour: int, lat: float, lon: float) -> list[tuple[float, float, float]]:

@@ -11,13 +11,6 @@ import os
 from datetime import datetime
 
 
-def write(path, data: dict) -> None:
-    """Replace a results file in one step, so the app never reads half of one."""
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=1))
-    os.replace(tmp, path)
-
-
 def annotate(result: dict, scene: dict) -> dict[str, str]:
     """Run every step on one scan result, in place. Returns the steps that failed."""
     from . import geometry, heat, wind
@@ -43,28 +36,20 @@ def annotate(result: dict, scene: dict) -> dict[str, str]:
 
 
 def annotate_all() -> list[str]:
-    from .scan import DETECTIONS
+    from . import store
     from .search import load as load_scenes
     scenes = {f"{s['id']}__{s['aoi']}": s for s in load_scenes().values()}
     lines = []
-    for p in sorted(DETECTIONS.glob("*.json")):
-        try:
-            res = json.loads(p.read_text())
-        except ValueError:
-            continue  # being written by a running scan
+    for res in store.load_results():
         if not res["finds"] or res["key"] not in scenes:
             continue
         failed = annotate(res, scenes[res["key"]])
-        write(p, res)
+        store.write_result(res)
         for f in res["finds"]:
             m = (f.get("aircraft") or {}).get("match") or {}
-            w, h = f.get("wind") or {}, f.get("heat") or {}
-            lines.append(
-                f"{res['datetime'][:10]} {res['aoi']:8s} {m.get('callsign') or 'unidentified':12s} "
-                f"{f['speed']:.0f} m/s on {f['heading']:.0f}  across {f.get('cross_m_s')} along {f.get('along_m_s')}  "
-                f"hover {f.get('hover')}  wind miss {w.get('mismatch_m_s')} at {w.get('height_ft')} ft  "
-                f"heat {({k: (v.get('sigma'), v.get('vs_red'), v.get('off_m')) for k, v in h.items()})}  bend {f.get('accel')} m/s2"
-                + (f"  FAILED {failed}" if failed else ""))
+            lines.append(f"{res['datetime'][:10]} {res['aoi']:8s} {m.get('callsign') or 'no match':10s} "
+                         f"{f['speed']:.0f} m/s on {f['heading']:.0f}"
+                         + (f"  FAILED {failed}" if failed else ""))
     return lines
 
 

@@ -157,7 +157,8 @@ def scan_scene(scene: dict, cfg: DetectConfig, use_cache: bool = False) -> dict 
     res = Result([], 0, {}, {}) if skipped else detect(bands, mask, cfg)
     to_ll = Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
     key = f"{scene['id']}__{scene['aoi']}"
-    out_dir = FINDS / key
+    from . import store
+    out_dir = store.scene_dir(key)  # under the day this search is run
     out_dir.mkdir(parents=True, exist_ok=True)
     for old in out_dir.glob("*.npz"):
         old.unlink()
@@ -189,21 +190,21 @@ def scan_scene(scene: dict, cfg: DetectConfig, use_cache: bool = False) -> dict 
                      "scanned": datetime.now(timezone.utc).isoformat(timespec="seconds")},
         "finds": recs,
     }
-    from .annotate import annotate, write  # strip and heading, hover, wind, heat
+    from .annotate import annotate  # strip and heading, hover, wind, heat
+    out["_dir"] = str(out_dir)
     failed = annotate(out, scene)
     if failed:
         out["annotate_errors"] = failed
-    DETECTIONS.mkdir(parents=True, exist_ok=True)
-    write(DETECTIONS / f"{key}.json", out)
+    store.write_result(out)
     return out
 
 
 def already_scanned(scene: dict, cfg: DetectConfig) -> bool:
-    p = DETECTIONS / f"{scene['id']}__{scene['aoi']}.json"
-    if not p.exists():
-        return False
-    return json.loads(p.read_text())["versions"]["config"] == cfg.fingerprint()
+    from . import store
+    res = store.latest(f"{scene['id']}__{scene['aoi']}")
+    return bool(res) and res["versions"]["config"] == cfg.fingerprint()
 
 
 def load_results() -> list[dict]:
-    return [json.loads(p.read_text()) for p in sorted(DETECTIONS.glob("*.json"))]
+    from . import store
+    return store.load_results()

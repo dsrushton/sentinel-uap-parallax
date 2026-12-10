@@ -22,7 +22,8 @@ from . import render, search
 from .config import AOIS, BANDS, BAND_NAMES, DEFAULT_AOI, ROOT
 from .annotate import link_passes
 from .mapview import MapView, from_home
-from .scan import FINDS, load_results
+from . import compelling, store
+from .scan import load_results
 
 # Same palette as the CADORS map.
 BG, PANEL, PANEL2, LINE = "#141517", "#1c1d20", "#232529", "#34363c"
@@ -217,7 +218,7 @@ class Window(QMainWindow):
 
         top.addWidget(h2("Kind"))
         self.kind = QComboBox()
-        for text, key in (("All kinds", "all"), ("Curved tracks", "curved"),
+        for text, key in (("All kinds", "all"), ("Compelling", "compelling"), ("Curved tracks", "curved"),
                           ("Standing still or drifting", "still"), ("Hot in infrared", "hot"),
                           ("Seen in two passes", "twice")):
             self.kind.addItem(text, key)
@@ -441,6 +442,8 @@ class Window(QMainWindow):
             t["hot"] = "hot"
         if f.get("other_pass"):
             t["twice"] = "seen twice"
+        if compelling.reasons(f):
+            t["compelling"] = "★"
         return t
 
     def label(self, f) -> str:
@@ -493,20 +496,11 @@ class Window(QMainWindow):
             self.show_date()
             return
         r, f = self.rows[i]
-        z = np.load(FINDS / r["key"] / f"{f['n']}.npz")
+        z = np.load(store.find_file(r, f["n"]))
         crops = {b: z[b].astype(np.float32) for b in BANDS}
         offs = {b: tuple(z["offsets"][k]) for k, b in enumerate(BANDS)}
         self._crops = crops
-        self._heat = {}
-        hp = FINDS / r["key"] / f"{f['n']}_heat.npz"
-        if hp.exists() and "transform" in r.get("window", {}):
-            hz = np.load(hp)
-            r0h, c0h = (int(v) for v in z["origin"])
-            for name in ("swir16", "swir22"):
-                if name in hz:
-                    self._heat[name] = render.on_grid(hz[name].astype(np.float32), hz[name + "_origin"],
-                                                      r["window"]["transform"], r0h, c0h,
-                                                      crops["blue"].shape[0])
+        self._heat = compelling.heat_layers(r, f, z["origin"], crops["blue"].shape[0])
         self.redraw_captured()
         half = crops["blue"].shape[0] // 2
         self.cap.arrow = (half + offs["blue"][1], half + offs["blue"][0], f["heading"])
@@ -517,7 +511,8 @@ class Window(QMainWindow):
         air = f.get("aircraft") or {}
         m = air.get("match")
         self.title.setText(self.label(f))
-        rows = [("When", f"{t[:10]} {t[11:19]} UTC"),
+        rows = [("When", f"{t[:10]} {t[11:19]} UTC"
+                         + (f"<br>searched {r['_day']}" if r.get("_day") else "")),
                 ("Where", f"{f['lat']:.5f}, {f['lon']:.5f}<br>{from_home(f['lat'], f['lon'])}")]
         if m:
             rows += [
@@ -535,6 +530,9 @@ class Window(QMainWindow):
             rows.append(("Aircraft", "none broadcasting here<br>"
                          + (f"nearest tracked one {near:.0f} km away<br>" if near is not None else "")
                          + f"{air.get('known_within_150km', 0)} tracked within 150 km"))
+        why = compelling.reasons(f)
+        if why:
+            rows.append(("Compelling", "<br>".join(f"<b>{k}</b>: {v}" for k, v in why.items())))
         strip = f.get("strip")
         check = f.get("height_check")
         if check:
@@ -641,7 +639,7 @@ class Window(QMainWindow):
         self.queue = [
             ["search", "--aoi", aoi, "--start", self.d0.date().toString("yyyy-MM-dd"),
              "--end", self.d1.date().toString("yyyy-MM-dd"), "--max-cloud", str(self.cloud.value())],
-            ["scan", "--aoi", aoi, "--cache"],  # keep the pixels: re-runs need no download
+            ["scan", "--aoi", aoi],  # raw pixels are not kept; only crops around finds
         ]
         self.log.clear()
         self.go.setEnabled(False)

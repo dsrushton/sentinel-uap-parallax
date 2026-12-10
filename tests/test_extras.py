@@ -47,3 +47,17 @@ def test_six_copy_track_tells_a_turn_from_a_stray_neighbour():
     assert turning["curved"] and turning["bend_m_s2"] > 40
     stray = heat.track6(find(0), {"swir16": (130.0, 150.0), "swir22": at("swir22", 0)}, frac)
     assert not stray["curved"] and stray["heat_doubtful"]
+
+
+def test_what_counts_as_compelling():
+    from spx.compelling import reasons
+    base = {"speed": 150.0, "cross_m_s": 120.0, "blobs": {b: {"peak": 30.0} for b in "bgrn"},
+            "aircraft": {"match": None}}
+    assert reasons(base) == {}                                                 # ordinary and unmatched
+    assert "fast" in reasons({**base, "cross_m_s": 420.0})
+    assert "hot" in reasons({**base, "heat": {"swir22": {"found": True, "vs_red": 6.4}}})
+    assert "cold" in reasons({**base, "heat": {"swir16": {"found": False}, "swir22": {"found": False}}})
+    assert "curved" in reasons({**base, "track6": {"curved": True, "worst_heat_off_m": 60, "bend_m_s2": 40}})
+    assert reasons({**base, "cross_m_s": 420.0, "aircraft": {"match": {"callsign": "X"}}}) == {}   # a flight explains it
+    assert reasons({**base, "cross_m_s": 420.0, "wind": {"drifting": True}}) == {}                 # drifting
+    assert reasons({**base, "cross_m_s": 420.0, "aircraft": {"error": "403"}}) == {}               # not checked yet
