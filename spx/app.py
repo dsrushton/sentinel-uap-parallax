@@ -200,10 +200,24 @@ class Window(QMainWindow):
         self.b3.setChecked(True)
         top.addLayout(row)
 
+        top.addWidget(h2("Flight match"))
+        row = QHBoxLayout()
+        row.setSpacing(5)
+        self.match = {}
+        for key, text in (("all", "All"), ("none", "No match"), ("matched", "Matched")):
+            b = QPushButton(text)
+            b.setCheckable(True)
+            b.clicked.connect(lambda _=False, k=key: self.set_match(k))
+            row.addWidget(b)
+            self.match[key] = b
+        self.match["all"].setChecked(True)
+        self.match_mode = "all"
+        top.addLayout(row)
+
         self.speed_lab = h2("Apparent speed")
         top.addWidget(self.speed_lab)
         self.speed = QSlider(Qt.Horizontal)
-        self.speed.setRange(0, 300)
+        self.speed.setRange(0, 1000)
         self.speed.valueChanged.connect(self.refill)
         top.addWidget(self.speed)
         v.addLayout(top)
@@ -310,6 +324,18 @@ class Window(QMainWindow):
 
     def reload(self):
         self.results = sorted(load_results(), key=lambda r: r["datetime"], reverse=True)
+        # The same object can be found twice: in two search areas, or in two overlapping
+        # tiles of one pass. Keep the first and drop the repeats.
+        seen: dict[str, list] = {}
+        for r in self.results:
+            kept = seen.setdefault(pass_key(r["datetime"], r["scene"]), [])
+            uniq = []
+            for f in r["finds"]:
+                if any(abs(f["lat"] - a) < 0.002 and abs(f["lon"] - b) < 0.002 for a, b in kept):
+                    continue
+                kept.append((f["lat"], f["lon"]))
+                uniq.append(f)
+            r["finds"] = uniq
         by_date: dict[str, dict] = {}
         for sc in search.load().values():
             by_date.setdefault(pass_key(sc["datetime"], sc["id"]), {})[sc["id"]] = sc
@@ -331,13 +357,22 @@ class Window(QMainWindow):
         self.scene.blockSignals(False)
         self.refill()
 
+    def set_match(self, key):
+        self.match_mode = key
+        for k, b in self.match.items():
+            b.setChecked(k == key)
+        self.refill()
+
     def refill(self):
         key = self.scene.currentData()
         lo = self.speed.value()
         self.speed_lab.setText(f"APPARENT SPEED  ·  {lo} m/s AND UP" if lo else "APPARENT SPEED  ·  ANY")
         need = 4 if self.b4.isChecked() else 3
+        def match_ok(f):
+            m = bool((f.get("aircraft") or {}).get("match"))
+            return self.match_mode == "all" or m == (self.match_mode == "matched")
         self.rows = [(r, f) for r in self.results if key in (None, r["key"])
-                     for f in r["finds"] if f["bands"] >= need and f["speed"] >= lo]
+                     for f in r["finds"] if f["bands"] >= need and f["speed"] >= lo and match_ok(f)]
         self.rows.sort(key=lambda rf: -rf[1]["score"])
         self.list.blockSignals(True)
         self.list.clear()
