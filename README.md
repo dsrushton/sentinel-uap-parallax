@@ -24,9 +24,10 @@ oceanfront on 25 July 2025.
 | Measured from the colour copies | **239 m/s (465 kt)** | 291° |
 | Reported by the aircraft itself | 244 m/s (474 kt) at 30,000 ft | 268° |
 
-Bottom left is the object as the satellite captured it: three coloured copies, 240 m end to
-end. Beside it is the same object rebuilt: one white aircraft shape. The map above shows
-where it was, with the rebuilt aircraft framed in place.
+The orange frame on the map is the aircraft exactly as the satellite captured it: a red
+copy, a green copy and a blue copy, 240 m end to end, in a true-colour picture of the sea.
+Bottom left is the same thing enlarged. Beside it is the aircraft rebuilt, with the three
+copies laid back on top of each other: one white aircraft shape.
 
 The two speeds agree to within 2%. The headings differ because height also pushes the
 copies apart, along the satellite's direction of travel: about 97 m/s worth for 9.1 km of
