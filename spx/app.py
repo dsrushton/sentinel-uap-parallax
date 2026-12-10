@@ -277,7 +277,13 @@ class Window(QMainWindow):
         lg = QHBoxLayout(low)
         lg.setContentsMargins(14, 8, 0, 10)
         lg.setSpacing(12)
-        lg.addLayout(titled("As captured", self.cap, "800 m across"), 3)
+        box = titled("As captured", self.cap, "800 m across")
+        self.nir_btn = QPushButton("Near-infrared in magenta")
+        self.nir_btn.setCheckable(True)
+        self.nir_btn.setChecked(True)
+        self.nir_btn.clicked.connect(self.redraw_captured)
+        box.addWidget(self.nir_btn)
+        lg.addLayout(box, 3)
         lg.addLayout(titled("Rebuilt", self.reb, "copies laid on top of each other"), 3)
         grid = QGridLayout()
         grid.setSpacing(6)
@@ -449,7 +455,8 @@ class Window(QMainWindow):
         z = np.load(FINDS / r["key"] / f"{f['n']}.npz")
         crops = {b: z[b].astype(np.float32) for b in BANDS}
         offs = {b: tuple(z["offsets"][k]) for k, b in enumerate(BANDS)}
-        self.cap.set(render.captured(crops))
+        self._crops = crops
+        self.cap.set(render.captured(crops, nir=self.nir_btn.isChecked()))
         half = crops["blue"].shape[0] // 2
         self.cap.arrow = (half + offs["blue"][1], half + offs["blue"][0], f["heading"])
         self.reb.set(render.rebuilt(crops, offs, zoom=6))
@@ -522,6 +529,10 @@ class Window(QMainWindow):
         self.show_date()
         self.map.go_to(f["lat"], f["lon"], max(self.map.z, 13) if self._zoom_on_pick else None)
         self.cap.update()
+
+    def redraw_captured(self):
+        if getattr(self, "_crops", None) is not None:
+            self.cap.set(render.captured(self._crops, nir=self.nir_btn.isChecked()))
 
     def pick_on_map(self, key, n):
         for i, (r, f) in enumerate(self.rows):

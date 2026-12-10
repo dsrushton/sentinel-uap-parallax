@@ -38,10 +38,17 @@ def _gain(sub: dict[str, np.ndarray], names) -> float:
     return max(float(np.percentile(np.stack([sub[b] for b in names]), 99.97)), 1.0)
 
 
-def captured(crops: dict[str, np.ndarray]) -> np.ndarray:
+def captured(crops: dict[str, np.ndarray], nir: bool = False) -> np.ndarray:
+    """With `nir`, the near-infrared copy is added in magenta (red plus blue). It has no
+    colour of its own, so this is a made-up one, to show where the fourth copy falls."""
     s = _sub(crops)
     g = _gain(s, RGB)
-    return np.dstack([_tone(s[b], g) for b in RGB])
+    chan = {b: np.clip(s[b] / g, 0, 1) for b in RGB}
+    if nir and "nir" in s:
+        n = np.clip(s["nir"] / _gain(s, ("nir",)), 0, 1)
+        chan["red"] = np.clip(chan["red"] + n, 0, 1)
+        chan["blue"] = np.clip(chan["blue"] + n, 0, 1)
+    return np.dstack([(chan[b] ** 0.6 * 255).astype(np.uint8) for b in RGB])
 
 
 def rebuilt(crops: dict[str, np.ndarray], offsets: dict[str, tuple[float, float]],
