@@ -464,6 +464,8 @@ class Window(QMainWindow):
             t["hot"] = "hot"
         if f.get("other_pass"):
             t["twice"] = "seen twice"
+        if compelling.on_surface(f):
+            t["ship"] = "looks like a ship"
         if f.get("_why"):
             t = {"compelling": "compelling", **t}
         return t

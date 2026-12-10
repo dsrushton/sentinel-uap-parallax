@@ -82,3 +82,12 @@ def test_hand_labels_override_the_rules(tmp_path, monkeypatch):
     d = compelling.write_folder(res, hot, {"hot": "x"}, tmp_path)
     compelling.unselect(res, hot, tmp_path)
     assert not d.exists() and (tmp_path / "_unselected" / d.name / "details.json").exists()
+
+
+def test_a_ship_is_not_compelling():
+    from spx.compelling import reasons
+    ship = {"speed": 38.0, "cross_m_s": 15.0, "overlay_before": 0.92, "aircraft": {"match": None},
+            "blobs": {b: {"peak": 500.0} for b in "bgrn"},
+            "track6": {"curved": True, "worst_heat_off_m": 47, "bend_m_s2": 51}}
+    assert reasons(ship) == {}
+    assert "curved" in reasons({**ship, "overlay_before": 0.3})

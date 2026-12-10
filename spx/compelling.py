@@ -37,10 +37,20 @@ SOUND = 340.0  # m/s
 FASTEST = 600.0  # m/s apparent; above any aircraft even with the height push added
 HOT = 2.0  # heat band over red; matched aircraft run 0.3 to 0.9
 COLD = 0.1
+SURFACE = 0.85  # copies already coincide this well as captured: a ship, not something aloft
 PLAIN = 15.0  # sigma in every sharp band: bright enough that a missing heat copy means something
 
 
+def on_surface(f: dict) -> bool:
+    """A big ship can pass as a find: its bright parts differ a little from band to band,
+    which looks like slightly separated copies. But its copies already sit on top of each
+    other as captured, which nothing moving in the air does."""
+    return (f.get("overlay_before") or 0.0) >= SURFACE
+
+
 def reasons(f: dict) -> dict[str, str]:
+    if on_surface(f):
+        return {}
     air = f.get("aircraft") or {}
     if air.get("match") or "error" in air or not air:
         return {}  # explained by a flight, or the flight check has not been done
@@ -230,10 +240,8 @@ def sync(results: list[dict] | None = None, root: Path | None = None) -> list[st
             if spot in seen:  # the same object found in two areas: handle it once
                 continue
             why = effective(res, f, labels)
-            if not why:
-                if label_for(res, f, labels) is False:
-                    seen.add(spot)
-                    unselect(res, f, root)
+            if not why:  # unticked by you, or the rules no longer flag it: out, not deleted
+                unselect(res, f, root)
                 continue
             seen.add(spot)
             done.append(write_folder(res, f, why, root).name)
