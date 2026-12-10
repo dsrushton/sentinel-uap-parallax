@@ -57,7 +57,10 @@ def main(argv=None) -> None:
             if out is None:
                 print(f"  {s['id']}: no overlap with {a.aoi}")
                 continue
-            print(f"  {s['id']}: water {out['water_fraction']:.0%}, {len(out['finds'])} finds, "
+            if out["skipped_for_cloud"]:
+                print(f"  {s['id']}: skipped, {out['window_cloud']:.0%} cloud in the area", flush=True)
+                continue
+            print(f"  {s['id']}: cloud {out['window_cloud']:.0%}, {len(out['finds'])} finds, "
                   f"{out['surface_objects']} on the surface, {time.time() - t:.0f}s", flush=True)
 
     elif a.cmd == "app":

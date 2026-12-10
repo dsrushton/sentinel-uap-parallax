@@ -291,8 +291,10 @@ class Window(QMainWindow):
         n = sum(len(r["finds"]) for r in self.results)
         self.scene.addItem(f"All scenes  ({n} finds)", None)
         for r in self.results:
-            self.scene.addItem(f"{r['datetime'][:10]}  {r['scene'].split('_')[1]}  "
-                               f"({len(r['finds'])})", r["key"])
+            note = (f"skipped, {r['window_cloud']:.0%} cloud" if r.get("skipped_for_cloud")
+                    else str(len(r["finds"])))
+            self.scene.addItem(f"{r['datetime'][:10]}  {r['scene'].split('_')[1]}  ({note})",
+                               r["key"])
         i = self.scene.findData(keep)
         self.scene.setCurrentIndex(max(i, 0))
         self.scene.blockSignals(False)
@@ -314,8 +316,11 @@ class Window(QMainWindow):
             self.list.addItem(it)
         self.list.blockSignals(False)
         total = sum(len(r["finds"]) for r in self.results)
+        skipped = sum(bool(r.get("skipped_for_cloud")) for r in self.results)
         self.count.setText(f"Sentinel-2 colour-copy finder, off Virginia Beach.\n"
-                           f"{len(self.rows)} of {total} finds shown, from {len(self.results)} scanned scenes.")
+                           f"{len(self.rows)} of {total} finds shown, from "
+                           f"{len(self.results) - skipped} scanned scenes"
+                           + (f" ({skipped} more skipped for cloud)." if skipped else "."))
         if self.rows:
             self.list.setCurrentRow(0)
         else:
@@ -347,6 +352,9 @@ class Window(QMainWindow):
                           f" · tile {r['scene'].split('_')[1]}"),
             ("Copies", f"{f['bands']} of 4 bands, {f['span'] * 10:.0f} m end to end"),
             ("Line fit", f"{f['resid'] * 10:.0f} m off a straight line"),
+            ("Overlay", f"{f.get('overlay', 0):.2f} match once rebuilt "
+                        f"({f.get('overlay_before', 0):.2f} as captured)"),
+            ("Sea noise", f"{f.get('noise', 1):.1f} × the scene's usual"),
             ("Score", f"{f['score']:.2f}"),
         ]
         for b in BANDS:

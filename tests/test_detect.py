@@ -39,3 +39,18 @@ def test_masked_area_is_ignored():
     plant(bands, 100, 100, (20, 0), CFG.dt)
     mask[50:200, 50:150] = False
     assert detect(bands, mask, CFG).finds == []
+
+
+def test_rough_water_does_not_make_finds_and_calm_water_still_does():
+    rng = np.random.default_rng(3)
+    n = 512
+    bands = {}
+    for b in BANDS:  # each band gets its own glint: bright specks that differ band to band
+        a = rng.normal(300, 8, (n, n)).astype(np.float32)
+        a[:, 256:] += rng.exponential(60, (n, 256)).astype(np.float32)
+        bands[b] = a
+    mask = np.ones((n, n), bool)
+    plant(bands, 200, 100, (0, 20), CFG.dt)  # aircraft over the calm half
+    res = detect(bands, mask, CFG)
+    assert len(res.finds) == 1
+    assert res.finds[0].col < 256 and res.finds[0].noise < 2

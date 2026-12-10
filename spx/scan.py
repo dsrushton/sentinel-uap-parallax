@@ -23,7 +23,7 @@ from scipy import ndimage
 
 from . import render
 from .config import AOIS, BANDS, DATA, PIXEL_M, ROOT, DetectConfig
-from .detect import Find, detect
+from .detect import Find, Result, detect
 
 DETECTIONS = DATA / "detections"
 FINDS = DATA / "finds"
@@ -32,6 +32,7 @@ GDAL_ENV = dict(GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR", AWS_NO_SIGN_REQUEST="Y
                 GDAL_HTTP_MAX_RETRY="4", GDAL_HTTP_RETRY_DELAY="1",
                 CPL_VSIL_CURL_ALLOWED_EXTENSIONS=".tif")
 SCL_WATER = 6
+SCL_CLOUD = (8, 9, 10)  # cloud medium and high probability, thin cirrus
 
 
 def code_commit() -> str:
@@ -110,6 +111,8 @@ def _record(f: Find, i: int, to_ll, transform) -> dict:
         "row": round(f.row, 2), "col": round(f.col, 2), "bands": len(f.blobs),
         "speed": round(f.speed_m_s, 1), "heading": round(f.heading_deg, 1),
         "span": round(f.span_px, 2), "resid": round(f.resid_px, 2), "score": round(f.score, 3),
+        "noise": round(f.noise, 2),
+        "overlay": round(f.overlay, 2), "overlay_before": round(f.overlay_before, 2),
         "blobs": {k: {"dr": round(b.row - f.row, 2), "dc": round(b.col - f.col, 2),
                       "peak": round(b.peak, 1), "area": b.area} for k, b in f.blobs.items()},
     }
@@ -140,7 +143,10 @@ def scan_scene(scene: dict, cfg: DetectConfig, use_cache: bool = False) -> dict 
         return None
     bands, scl, transform, crs = got
     mask = water_mask(scl, bands, cfg)
-    res = detect(bands, mask, cfg)
+    # Cloud inside the window we scan. The catalogue's figure is for the whole 110 km tile.
+    cloud = float(np.isin(scl, SCL_CLOUD).mean())
+    skipped = cloud > cfg.max_window_cloud
+    res = Result([], 0, {}, {}) if skipped else detect(bands, mask, cfg)
     to_ll = Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
     key = f"{scene['id']}__{scene['aoi']}"
     out_dir = FINDS / key
@@ -159,6 +165,7 @@ def scan_scene(scene: dict, cfg: DetectConfig, use_cache: bool = False) -> dict 
         "sun_elev": scene.get("sun_elev"),
         "window": {"shape": [h, w], "pixel_m": PIXEL_M, "overview_step": 8},
         "water_fraction": round(float(mask.mean()), 4),
+        "window_cloud": round(cloud, 4), "skipped_for_cloud": skipped,
         "surface_objects": res.surface,
         "blobs_per_band": res.blobs_per_band, "thr_per_band": res.thr_per_band,
         "versions": {"config": cfg.fingerprint(), "config_values": asdict(cfg),

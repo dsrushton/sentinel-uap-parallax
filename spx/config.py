@@ -40,7 +40,11 @@ class DetectConfig:
     band_dt: tuple[tuple[str, float], ...] = (
         ("blue", 0.0), ("nir", 0.264), ("green", 0.527), ("red", 1.005))
     bg_size: int = 31  # local background box, px
-    z_thr: float = 8.0  # blob threshold, robust z
+    noise_tile: int = 64  # px; noise is measured per tile of this size (640 m)
+    z_thr: float = 8.0  # blob threshold, in units of the local noise
+    z_thr_3band: float = 12.0  # every copy must reach this when one band is missing
+    min_overlay: float = 0.5  # how well the copies must match once laid on top of each other
+    max_window_cloud: float = 0.10  # skip a scene when more of the window than this is cloud
     max_blob_area: int = 400  # px; bigger is cloud or glint
     max_blobs_per_band: int = 20000  # above this the threshold is raised for that band
     group_radius: float = 40.0  # px; ~250 m/s for 1 s plus parallax, with margin

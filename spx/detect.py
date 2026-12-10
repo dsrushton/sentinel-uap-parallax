@@ -38,6 +38,9 @@ class Find:
     resid_px: float = 0.0
     span_px: float = 0.0
     score: float = 0.0
+    noise: float = 1.0  # local noise over the scene's typical noise; 1 is calm open water
+    overlay: float = 0.0  # how well the copies match once laid on top of each other (0 to 1)
+    overlay_before: float = 0.0  # the same match as captured; high means nothing really moved
 
     @property
     def speed_m_s(self) -> float:
@@ -59,22 +62,45 @@ class Result:
     thr_per_band: dict[str, float]
 
 
-def anomaly(img: np.ndarray, mask: np.ndarray, size: int) -> np.ndarray:
-    """Local-background-subtracted image in robust z units. Masked pixels are 0."""
+def noise_map(r: np.ndarray, mask: np.ndarray, tile: int) -> tuple[np.ndarray, float]:
+    """Noise level of each tile (robust, so one bright object does not raise it), and the
+    typical level over the scene. Rough water, glint and cloud edges get a high level."""
+    h, w = r.shape
+    H, W = -(-h // tile) * tile, -(-w // tile) * tile
+    a = np.full((H, W), np.nan, np.float32)
+    a[:h, :w] = np.where(mask, r, np.nan)
+    blocks = a.reshape(H // tile, tile, W // tile, tile).swapaxes(1, 2).reshape(
+        H // tile, W // tile, tile * tile)
+    with np.errstate(all="ignore"):
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            med = np.nanmedian(blocks, axis=2)
+            sig = 1.4826 * np.nanmedian(np.abs(blocks - med[..., None]), axis=2)
+    thin = np.isfinite(blocks).mean(axis=2) < 0.1
+    sig[thin] = np.nan
+    typical = float(np.nanmedian(sig)) if np.isfinite(sig).any() else 1.0
+    typical = typical or 1.0
+    sig = np.where(np.isfinite(sig), sig, typical)
+    sig = np.maximum(sig, 0.5 * typical)  # a dead-calm tile must not blow up the scores
+    sig = ndimage.maximum_filter(sig, 3)  # a tile beside a rough one is treated as rough
+    return sig, typical
+
+
+def anomaly(img: np.ndarray, mask: np.ndarray, size: int, tile: int = 64):
+    """Brightness above the local background, in units of the local noise. Masked pixels
+    are 0. Also returns the noise level of each tile relative to the scene's typical level."""
     x = np.where(mask, img, 0).astype(np.float32)
     m = mask.astype(np.float32)
     num = ndimage.uniform_filter(x, size)
     den = ndimage.uniform_filter(m, size)
     bg = np.divide(num, den, out=np.zeros_like(num), where=den > 0.2)
     r = np.where(mask, x - bg, 0)
-    vals = r[mask]
-    if vals.size == 0:
-        return r
-    if vals.size > 2_000_000:
-        vals = np.random.default_rng(0).choice(vals, 2_000_000, replace=False)
-    med = np.median(vals)
-    sigma = 1.4826 * np.median(np.abs(vals - med)) or 1.0
-    return np.where(mask, (r - med) / sigma, 0).astype(np.float32)
+    if not mask.any():
+        return r, np.ones((1, 1), np.float32)
+    sig, typical = noise_map(r, mask, tile)
+    full = np.repeat(np.repeat(sig, tile, axis=0), tile, axis=1)[:r.shape[0], :r.shape[1]]
+    return np.where(mask, r / full, 0).astype(np.float32), (sig / typical).astype(np.float32)
 
 
 def find_blobs(z: np.ndarray, band: str, thr: float, max_area: int) -> list[Blob]:
@@ -141,21 +167,58 @@ def measure(g: list[Blob], cfg: DetectConfig) -> Find | str | None:
     if rms > cfg.max_resid:
         return None
     peak = min(b.peak for b in best.values())  # the faintest copy sets how sure we are
+    if len(best) < len(BANDS) and peak < cfg.z_thr_3band:
+        return None  # faint specks line up in three bands by chance; four rarely do
     score = (len(best) / 4) * np.exp(-rms / 1.5) * min(1.0, np.log10(max(peak, 1.0)) / 1.5)
     return Find(float(p0[0]), float(p0[1]), best, (float(v[0]), float(v[1])),
                 rms, span, float(score))
 
 
+def overlay_match(bands: dict[str, np.ndarray], f: Find) -> tuple[float, float]:
+    """Do the copies make one object when laid on top of each other? Returns the average
+    match between bands (correlation, 0 to 1) as captured and after moving each band back
+    along its measured offset. A real mover matches badly before and well after; a wave,
+    wake or cloud edge that only looked like copies matches better before."""
+    names = list(f.blobs)
+    half = int(f.span_px / 2) + 10
+    cr = int(round(np.mean([f.blobs[b].row for b in names])))
+    cc = int(round(np.mean([f.blobs[b].col for b in names])))
+    h, w = bands[names[0]].shape
+    if cr - half < 0 or cc - half < 0 or cr + half >= h or cc + half >= w:
+        return 0.0, 0.0
+    raw, moved = [], []
+    for b in names:
+        a = bands[b][cr - half:cr + half + 1, cc - half:cc + half + 1].astype(np.float32)
+        a = a - np.median(a)
+        raw.append(a)
+        moved.append(ndimage.shift(a, (f.row - f.blobs[b].row, f.col - f.blobs[b].col),
+                                   order=1, mode="nearest"))
+    def match(imgs, sl):
+        out = []
+        for i in range(len(imgs)):
+            for j in range(i + 1, len(imgs)):
+                x, y = imgs[i][sl].ravel(), imgs[j][sl].ravel()
+                x, y = x - x.mean(), y - y.mean()
+                d = float(np.sqrt((x * x).sum() * (y * y).sum()))
+                out.append(float((x * y).sum()) / d if d > 0 else 0.0)
+        return float(np.mean(out))
+
+    # moved copies all sit at the fitted B02 position, which is offset from the crop centre
+    dr, dc = int(round(f.row)) - cr, int(round(f.col)) - cc
+    c0 = (slice(max(half + dr - 8, 0), half + dr + 9), slice(max(half + dc - 8, 0), half + dc + 9))
+    return match(raw, (slice(None), slice(None))), match(moved, c0)
+
+
 def detect(bands: dict[str, np.ndarray], mask: np.ndarray, cfg: DetectConfig) -> Result:
     blobs: list[Blob] = []
-    counts, thrs = {}, {}
+    counts, thrs, noise = {}, {}, {}
     for name in BANDS:
         if name not in bands:
             continue
-        z = anomaly(bands[name], mask, cfg.bg_size)
+        z, noise[name] = anomaly(bands[name], mask, cfg.bg_size, cfg.noise_tile)
         t = cfg.z_thr
         bb = find_blobs(z, name, t, cfg.max_blob_area)
-        # Glint or broken cloud can throw up tens of thousands of blobs: raise the bar.
+        # A very busy scene can still throw up tens of thousands of blobs: raise the bar.
         while len(bb) > cfg.max_blobs_per_band and t < 40:
             t *= 1.5
             bb = find_blobs(z, name, t, cfg.max_blob_area)
@@ -167,6 +230,11 @@ def detect(bands: dict[str, np.ndarray], mask: np.ndarray, cfg: DetectConfig) ->
         if m == "surface":
             surface += 1
         elif m is not None:
-            finds.append(m)
+            i, j = int(m.row) // cfg.noise_tile, int(m.col) // cfg.noise_tile
+            m.noise = float(max(n[min(max(i, 0), n.shape[0] - 1), min(max(j, 0), n.shape[1] - 1)]
+                                for n in noise.values()))
+            m.overlay_before, m.overlay = overlay_match(bands, m)
+            if m.overlay >= cfg.min_overlay and m.overlay > m.overlay_before:
+                finds.append(m)
     finds.sort(key=lambda f: -f.score)
     return Result(finds, surface, counts, thrs)
