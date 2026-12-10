@@ -292,7 +292,15 @@ class Window(QMainWindow):
         self.nir_btn.setCheckable(True)
         self.nir_btn.setChecked(True)
         self.nir_btn.clicked.connect(self.redraw_captured)
-        box.addWidget(self.nir_btn)
+        self.heat_btn = QPushButton("Heat bands in orange and white")
+        self.heat_btn.setCheckable(True)
+        self.heat_btn.setChecked(True)
+        self.heat_btn.clicked.connect(self.redraw_captured)
+        btns = QHBoxLayout()
+        btns.setSpacing(5)
+        btns.addWidget(self.nir_btn)
+        btns.addWidget(self.heat_btn)
+        box.addLayout(btns)
         lg.addLayout(box, 3)
         lg.addLayout(titled("Rebuilt", self.reb, "copies laid on top of each other"), 3)
         grid = QGridLayout()
@@ -422,7 +430,7 @@ class Window(QMainWindow):
         """What stands out about a find: key for the Kind filter, words for the list."""
         t = {}
         matched = bool((f.get("aircraft") or {}).get("match"))
-        if f.get("curved"):
+        if f.get("curved") or (f.get("track6") or {}).get("curved"):
             t["curved"] = "curved track"
         if (f.get("wind") or {}).get("drifting"):
             t["still"] = "drifts with the wind"
@@ -489,7 +497,17 @@ class Window(QMainWindow):
         crops = {b: z[b].astype(np.float32) for b in BANDS}
         offs = {b: tuple(z["offsets"][k]) for k, b in enumerate(BANDS)}
         self._crops = crops
-        self.cap.set(render.captured(crops, nir=self.nir_btn.isChecked()))
+        self._heat = {}
+        hp = FINDS / r["key"] / f"{f['n']}_heat.npz"
+        if hp.exists() and "transform" in r.get("window", {}):
+            hz = np.load(hp)
+            r0h, c0h = (int(v) for v in z["origin"])
+            for name in ("swir16", "swir22"):
+                if name in hz:
+                    self._heat[name] = render.on_grid(hz[name].astype(np.float32), hz[name + "_origin"],
+                                                      r["window"]["transform"], r0h, c0h,
+                                                      crops["blue"].shape[0])
+        self.redraw_captured()
         half = crops["blue"].shape[0] // 2
         self.cap.arrow = (half + offs["blue"][1], half + offs["blue"][0], f["heading"])
         self.reb.set(render.rebuilt(crops, offs, zoom=6))
@@ -522,9 +540,19 @@ class Window(QMainWindow):
         if check:
             rows.append(("Height", f"{check['from_copies_ft']:,.0f} ft worked out from the copies"
                                    f"<br>{check['reported_ft']:,} ft reported by the aircraft"))
+        t6 = f.get("track6") or {}
         if f.get("curved"):
             rows.append(("Track", f"<b>curved</b>: misses a straight line by {f['line_resid'] * 10:.0f} m,"
                                   f"<br>a bend of about {f['accel']:.0f} m/s² ({f['accel'] / 9.81:.0f} g), apparent"))
+        elif t6.get("curved"):
+            rows.append(("Track", f"<b>curved</b> over {t6['seconds']} s: the heat copies land"
+                                  f" {t6['worst_heat_off_m']:.0f} m off a straight track,"
+                                  f"<br>a bend of about {t6['bend_m_s2']:.0f} m/s² ({t6['bend_m_s2'] / 9.81:.1f} g)"))
+        elif "bend_m_s2" in t6:
+            rows.append(("Track", f"straight over {t6['seconds']} s, {t6['copies']} copies;"
+                                  f" bend {t6['bend_m_s2']:.0f} m/s² at most"
+                                  + ("<br>one heat copy is off the line and looks like a neighbour"
+                                     if t6.get("heat_doubtful") else "")))
         elif f.get("accel"):
             rows.append(("Track", f"straight; bend {f['accel']:.0f} m/s² at most"))
         wind, hover = f.get("wind"), f.get("hover")
@@ -541,8 +569,10 @@ class Window(QMainWindow):
         heat = f.get("heat")
         if heat:
             rows.append(("Infrared", "<br>".join(
-                f"{'1.6' if k == 'swir16' else '2.2'} µm: {v['sigma']:.0f}σ"
+                f"{'1.6' if k == 'swir16' else '2.2'} µm: "
+                + ("not seen" if v.get("found") is False else f"{v['sigma']:.0f}σ")
                 + (f", {v['vs_red']:.1f} × its red" if v.get("vs_red") is not None else "")
+                + (f", {v['off_m']:.0f} m off the track" if v.get("off_m") is not None else "")
                 for k, v in heat.items())
                 + ("<br><b>hot</b>: matched aircraft run 0.3 to 0.9" if "hot" in self.tags(f) else "")))
         op = f.get("other_pass")
@@ -593,7 +623,8 @@ class Window(QMainWindow):
 
     def redraw_captured(self):
         if getattr(self, "_crops", None) is not None:
-            self.cap.set(render.captured(self._crops, nir=self.nir_btn.isChecked()))
+            self.cap.set(render.captured(self._crops, nir=self.nir_btn.isChecked(),
+                                         heat=self._heat if self.heat_btn.isChecked() else None))
 
     def pick_on_map(self, key, n):
         for i, (r, f) in enumerate(self.rows):

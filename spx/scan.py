@@ -134,7 +134,9 @@ def _save_crops(path, bands: dict[str, np.ndarray], f: Find, cfg: DetectConfig) 
             offs[b] = (f.vel_px_s[0] * dt[b], f.vel_px_s[1] * dt[b])
     cr = f.row + np.mean([o[0] for o in offs.values()])
     cc = f.col + np.mean([o[1] for o in offs.values()])
-    half = max(render.HALF, int(f.span_px / 2) + 20)  # room for copies that are far apart
+    # Room for the two heat copies as well: they land up to 2.1 times the blue-to-red
+    # distance down the track.
+    half = max(render.HALF, int(1.7 * f.span_px) + 20)
     r0, c0 = int(round(cr)) - half, int(round(cc)) - half
     # offsets relative to the crop centre, so the rebuilt object lands in the middle
     rel = np.array([[f.row + offs[b][0] - (r0 + half), f.col + offs[b][1] - (c0 + half)]

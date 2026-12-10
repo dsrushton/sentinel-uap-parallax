@@ -63,7 +63,7 @@ def annotate_all() -> list[str]:
                 f"{res['datetime'][:10]} {res['aoi']:8s} {m.get('callsign') or 'unidentified':12s} "
                 f"{f['speed']:.0f} m/s on {f['heading']:.0f}  across {f.get('cross_m_s')} along {f.get('along_m_s')}  "
                 f"hover {f.get('hover')}  wind miss {w.get('mismatch_m_s')} at {w.get('height_ft')} ft  "
-                f"heat {({k: (v['sigma'], v['vs_red']) for k, v in h.items()})}  bend {f.get('accel')} m/s2"
+                f"heat {({k: (v.get('sigma'), v.get('vs_red'), v.get('off_m')) for k, v in h.items()})}  bend {f.get('accel')} m/s2"
                 + (f"  FAILED {failed}" if failed else ""))
     return lines
 

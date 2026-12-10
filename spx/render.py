@@ -38,9 +38,15 @@ def _gain(sub: dict[str, np.ndarray], names) -> float:
     return max(float(np.percentile(np.stack([sub[b] for b in names]), 99.97)), 1.0)
 
 
-def captured(crops: dict[str, np.ndarray], nir: bool = False) -> np.ndarray:
-    """With `nir`, the near-infrared copy is added in magenta (red plus blue). It has no
-    colour of its own, so this is a made-up one, to show where the fourth copy falls."""
+HEAT_COLOUR = {"swir16": (1.0, 0.55, 0.0), "swir22": (1.0, 1.0, 1.0)}  # orange, white
+
+
+def captured(crops: dict[str, np.ndarray], nir: bool = False,
+             heat: dict[str, np.ndarray] | None = None) -> np.ndarray:
+    """With `nir`, the near-infrared copy is added in magenta (red plus blue). With `heat`
+    (the two heat bands already laid on this crop's grid), the 1.6 micrometre copy is added
+    in orange and the 2.2 in white. None of these has a colour of its own; the colours are
+    made up, to show where each copy falls."""
     s = _sub(crops)
     g = _gain(s, RGB)
     chan = {b: np.clip(s[b] / g, 0, 1) for b in RGB}
@@ -48,6 +54,16 @@ def captured(crops: dict[str, np.ndarray], nir: bool = False) -> np.ndarray:
         n = np.clip(s["nir"] / _gain(s, ("nir",)), 0, 1)
         chan["red"] = np.clip(chan["red"] + n, 0, 1)
         chan["blue"] = np.clip(chan["blue"] + n, 0, 1)
+    for name, a in (heat or {}).items():
+        ok = a > 0
+        if not ok.any():
+            continue
+        a = np.where(ok, a - np.median(a[ok]), 0)
+        # only the copy itself: the sea's own texture in these bands would swamp the rest
+        n = np.clip(a / max(float(np.percentile(a, 99.97)), 1.0), 0, 1)
+        n = np.where(n > 0.25, n, 0)
+        for b, k in zip(RGB, HEAT_COLOUR[name]):
+            chan[b] = np.clip(chan[b] + k * n, 0, 1)
     return np.dstack([(chan[b] ** 0.6 * 255).astype(np.uint8) for b in RGB])
 
 
@@ -80,6 +96,20 @@ def overview(bands: dict[str, np.ndarray], step: int = 8) -> np.ndarray:
     x = np.stack(out)
     lo, hi = np.percentile(x[x > 0], (1, 99.5)) if (x > 0).any() else (0, 1)
     return (np.clip((x - lo) / max(hi - lo, 1), 0, 1) ** 0.7 * 255).astype(np.uint8).transpose(1, 2, 0)
+
+
+def on_grid(patch: np.ndarray, origin, transform, r0: int, c0: int, size: int) -> np.ndarray:
+    """Lay a heat-band patch (coarser pixels, its own corner) onto a crop's 10 m grid.
+    `origin` is the patch's (left, top, pixel size); `transform` the scanned window's."""
+    x0, y0, res = (float(v) for v in origin)
+    cols = transform[2] + transform[0] * (c0 + np.arange(size) + 0.5)
+    rows = transform[5] + transform[4] * (r0 + np.arange(size) + 0.5)
+    j = np.floor((cols - x0) / res).astype(int)
+    i = np.floor((y0 - rows) / res).astype(int)
+    ok_i, ok_j = (i >= 0) & (i < patch.shape[0]), (j >= 0) & (j < patch.shape[1])
+    out = np.zeros((size, size), np.float32)
+    out[np.ix_(ok_i, ok_j)] = patch[np.ix_(i[ok_i], j[ok_j])]
+    return out
 
 
 __all__ = ["BANDS", "HALF", "captured", "rebuilt", "mono", "overview", "crop"]

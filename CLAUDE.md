@@ -66,9 +66,16 @@ None of this removes a find. It adds labels.
   hover as fact.
 - **Wind** (`wind.py`): fits or does not fit something drifting with the wind at some
   height. Fits have so far been cirrus scraps, contrail pieces and small clouds.
+- **Six-copy track** (`heat.py`, `track6`): the two heat copies land past the red one, at 1.5
+  and 2.1 times the blue-to-red distance, so each find is followed for about 2.1 s. On the
+  eight matched aircraft they land within about 5 m of a straight track, and the bend reads
+  1 to 6 m/s2 (it was 8 to 19 from four copies). A find is "curved" when a heat copy is 35 m
+  or more off AND all six copies sit on one smooth bend. One copy far off with the other on
+  the line means the 400 m search grabbed a neighbour; that is marked doubtful, not curved.
 - **Infrared** (`heat.py`): brightness in the 1.6 and 2.2 micrometre bands against the red
   copy. Matched aircraft run 0.3 to 0.9. Not heat by itself: sunlit paint reflects there too.
-  The geometry file predicts where these copies land, and the 777 was exactly there.
+  Reflection is about equal in the two bands; real heat is far brighter at 2.2 than 1.6.
+  Only a 1.6 km patch per find is kept (`<n>_heat.npz`); whole heat-band scenes are not stored.
 - **Seen in two passes** (`annotate.py`): only for things that would have moved under 30 km
   between passes. Faster objects cannot be followed, and triangulating is not attempted.
 

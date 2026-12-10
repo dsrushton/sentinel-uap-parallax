@@ -27,3 +27,23 @@ def test_only_slow_things_are_linked_between_passes():
     b = res("S2A_T18SVF_y", "2025-07-25T16:03:00Z", [again])
     link_passes([a, b])
     assert still["other_pass"]["satellite"] == "S2A" and "other_pass" not in jet
+
+
+def test_six_copy_track_tells_a_turn_from_a_stray_neighbour():
+    from spx import heat
+    frac = {"blue": 0.0, "nir": 0.26, "green": 0.52, "red": 1.0, "swir16": 1.5, "swir22": 2.12}
+
+    def find(acc):  # copies along +col at 25 px per unit, bending in +row
+        return {"row": 100.0, "col": 100.0,
+                "blobs": {b: {"dr": 0.5 * acc * frac[b] ** 2, "dc": 25 * frac[b]}
+                          for b in ("blue", "nir", "green", "red")}}
+
+    def at(name, acc):
+        return (100 + 0.5 * acc * frac[name] ** 2, 100 + 25 * frac[name])
+
+    straight = heat.track6(find(0), {n: at(n, 0) for n in ("swir16", "swir22")}, frac)
+    assert not straight["curved"] and straight["worst_heat_off_m"] < 1 and straight["copies"] == 6
+    turning = heat.track6(find(6), {n: at(n, 6) for n in ("swir16", "swir22")}, frac)
+    assert turning["curved"] and turning["bend_m_s2"] > 40
+    stray = heat.track6(find(0), {"swir16": (130.0, 150.0), "swir22": at("swir22", 0)}, frac)
+    assert not stray["curved"] and stray["heat_doubtful"]
