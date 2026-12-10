@@ -18,6 +18,11 @@ uv run --group dev pytest
 - `spx/scan.py` reads just the area's pixel window from the public cloud files, saves finds
 - `spx/render.py` as-captured and rebuilt pictures
 - `spx/app.py` the desktop app (Qt)
+- `spx/mapview.py`, `spx/tiles.py` the map: Sentinel-2 true colour for one pass over a street
+  map, with the finds on it. Arrow keys jump a screen, `,` and `.` change pass, F switches the
+  selected find's frame between rebuilt, as captured and empty
+- `spx/adsb.py` names the aircraft at a find from public flight-tracking history (adsb.lol),
+  or says how far away the nearest tracked aircraft was
 - `spx/synth.py` plants a synthetic object with a known speed, for tests
 - `data/` scenes list, finds, cache. Not in git.
 
@@ -34,7 +39,10 @@ How false finds are kept out:
 - With one band missing, every remaining copy must be strong.
 
 Known so far (19 scenes, July-August 2025; 16 scanned, 3 skipped for cloud): three finds.
-One airliner on 25 July, and a pair of small objects 700 m apart on 29 August, both heading
-west at about 135 m/s apparent. Planted synthetic objects at 15 times the noise are found
+One airliner on 25 July: American Airlines 787, a Boeing 777-200ER (N782AN) at 30,000 ft,
+tracked at 244 m/s on 268° against a measured 239 m/s on 291° (the difference is the height
+term, about 97 m/s along the satellite's track for 9.1 km of height). And a pair of small
+objects 700 m apart on 29 August, both heading west at about 135 m/s apparent, with no
+broadcasting aircraft within 45 km. Planted synthetic objects at 15 times the noise are found
 57 times in 60. Band timings in `config.py` are approximate, and apparent speed mixes real
 speed with height.

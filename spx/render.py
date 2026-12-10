@@ -76,3 +76,17 @@ def overview(bands: dict[str, np.ndarray], step: int = 8) -> np.ndarray:
 
 
 __all__ = ["BANDS", "HALF", "captured", "rebuilt", "mono", "overview", "crop"]
+
+
+def natural(crops: dict[str, np.ndarray], offsets: dict[str, tuple[float, float]] | None = None,
+            gamma: float = 0.55) -> np.ndarray:
+    """The crop in the same colours as the map's true-colour tiles, sea included. With
+    offsets, each band is first moved back so the copies land on top of each other."""
+    out = []
+    for b in RGB:
+        a = crops[b]
+        if offsets:
+            a = ndimage.shift(a, (-offsets[b][0], -offsets[b][1]), order=1, mode="nearest")
+        v = np.clip(0.1015 * (a - 1000.0), 0, 255) / 255.0  # the catalogue's true-colour scaling
+        out.append((v ** gamma * 255).astype(np.uint8))
+    return np.dstack(out)

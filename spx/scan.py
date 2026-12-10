@@ -154,16 +154,24 @@ def scan_scene(scene: dict, cfg: DetectConfig, use_cache: bool = False) -> dict 
     for old in out_dir.glob("*.npz"):
         old.unlink()
     recs = []
+    when = datetime.fromisoformat(scene["datetime"].replace("Z", "+00:00")).replace(tzinfo=None)
     for i, f in enumerate(res.finds):
         _save_crops(out_dir / f"{i}.npz", bands, f, cfg)
-        recs.append(_record(f, i, to_ll, transform))
+        r = _record(f, i, to_ll, transform)
+        try:  # which known aircraft was there? Needs the network; a miss is not fatal.
+            from .adsb import identify
+            r["aircraft"] = identify(when, r["lat"], r["lon"])
+        except Exception as e:
+            r["aircraft"] = {"error": f"{type(e).__name__}: {e}"}
+        recs.append(r)
     Image.fromarray(render.overview(bands)).save(out_dir / "overview.jpg", quality=85)
     h, w = mask.shape
     out = {
         "key": key, "scene": scene["id"], "aoi": scene["aoi"], "datetime": scene["datetime"],
         "platform": scene.get("platform"), "cloud": scene.get("cloud"),
         "sun_elev": scene.get("sun_elev"),
-        "window": {"shape": [h, w], "pixel_m": PIXEL_M, "overview_step": 8},
+        "window": {"shape": [h, w], "pixel_m": PIXEL_M, "overview_step": 8,
+                   "transform": list(transform)[:6], "crs": crs},
         "water_fraction": round(float(mask.mean()), 4),
         "window_cloud": round(cloud, 4), "skipped_for_cloud": skipped,
         "surface_objects": res.surface,

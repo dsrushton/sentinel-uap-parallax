@@ -7,18 +7,20 @@ responsive and the same commands work from a terminal.
 from __future__ import annotations
 
 import sys
-from datetime import date, timedelta
 
 import numpy as np
-from PySide6.QtCore import QDate, QPointF, QProcess, QRectF, Qt, Signal
+from PySide6.QtCore import QDate, QPointF, QProcess, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (QApplication, QComboBox, QDateEdit, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
                                QPlainTextEdit, QPushButton, QSlider, QSpinBox, QSplitter,
                                QVBoxLayout, QWidget)
 
-from . import render
+from pyproj import Transformer
+
+from . import render, search
 from .config import AOIS, BANDS, BAND_NAMES, DEFAULT_AOI, ROOT
+from .mapview import MapView, from_home
 from .scan import FINDS, load_results
 
 # Same palette as the CADORS map.
@@ -52,6 +54,11 @@ QSlider::groove:horizontal {{ height: 4px; background: {LINE}; border-radius: 2p
 QSlider::handle:horizontal {{ width: 14px; margin: -6px 0; border-radius: 7px; background: {ACC}; }}
 QSplitter::handle {{ background: {LINE}; }}
 """
+
+
+def pass_key(datetime_: str, scene_id: str) -> str:
+    """One overpass: the date and which satellite. Two satellites can pass minutes apart."""
+    return f"{datetime_[:10]} {scene_id.split('_')[0]}"
 
 
 def qimage(a: np.ndarray) -> QImage:
@@ -141,6 +148,9 @@ class Window(QMainWindow):
         self.results: list[dict] = []
         self.rows: list[tuple[dict, dict]] = []  # (scene result, find) as listed
         self.proc: QProcess | None = None
+        self.dates: dict[str, list[dict]] = {}
+        self.date: str | None = None
+        self._zoom_on_pick = True
         self.queue: list[list[str]] = []
 
         split = QSplitter()
@@ -239,52 +249,73 @@ class Window(QMainWindow):
     def _main(self):
         main = QWidget()
         main.setObjectName("main")
-        g = QGridLayout(main)
-        g.setContentsMargins(14, 12, 14, 12)
-        g.setSpacing(12)
+        h = QHBoxLayout(main)
+        h.setContentsMargins(0, 0, 12, 0)
+        h.setSpacing(12)
+
+        self.map = MapView()
+        self.map.findClicked.connect(self.pick_on_map)
+        self.map.dateStep.connect(self.step_date)
 
         self.cap = Picture()
         self.reb = Picture(smooth=True)
-        g.addLayout(titled("As captured", self.cap, "the colour copies, 800 m across"), 0, 0)
-        g.addLayout(titled("Rebuilt", self.reb, "copies moved back on top of each other"), 0, 1)
-
-        strip = QHBoxLayout()
-        strip.setSpacing(8)
+        low = QWidget()
+        lg = QHBoxLayout(low)
+        lg.setContentsMargins(14, 8, 0, 10)
+        lg.setSpacing(12)
+        lg.addLayout(titled("As captured", self.cap, "800 m across"), 3)
+        lg.addLayout(titled("Rebuilt", self.reb, "copies laid on top of each other"), 3)
+        grid = QGridLayout()
+        grid.setSpacing(6)
         self.mono = {}
-        for b in BANDS:
-            self.mono[b] = Picture(min_size=90)
-            strip.addLayout(titled(f"{b.capitalize()}", self.mono[b], BAND_NAMES[b]))
-        g.addLayout(strip, 1, 0, 1, 2)
+        for i, b in enumerate(BANDS):
+            self.mono[b] = Picture(min_size=70)
+            grid.addLayout(titled(b.capitalize(), self.mono[b], BAND_NAMES[b]), i // 2, i % 2)
+        lg.addLayout(grid, 2)
+
+        split = QSplitter(Qt.Vertical)
+        split.addWidget(self.map)
+        split.addWidget(low)
+        split.setSizes([560, 300])
+        h.addWidget(split, 1)
 
         card = QFrame()
         card.setObjectName("card")
-        card.setFixedWidth(340)
+        card.setFixedWidth(330)
         cv = QVBoxLayout(card)
         cv.setContentsMargins(14, 12, 14, 12)
         self.title = QLabel("No finds yet")
         self.title.setObjectName("big")
+        self.title.setWordWrap(True)
         self.facts = QLabel()
         self.facts.setTextFormat(Qt.RichText)
         self.facts.setWordWrap(True)
         self.facts.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.over = Picture(smooth=True, min_size=200)
-        self.over.clicked.connect(self.pick_on_overview)
+        keys = QLabel("<b>Map keys</b><br>Arrows: jump a screen &nbsp;·&nbsp; + − zoom<br>"
+                      ", . : pass before / after<br>F: rebuilt / as captured / frame only<br>"
+                      "B: imagery on / off &nbsp;·&nbsp; Home: search area")
+        keys.setStyleSheet(f"color:{MUTE};font-size:11.5px")
+        keys.setWordWrap(True)
         cv.addWidget(self.title)
         cv.addWidget(self.facts)
-        cv.addSpacing(6)
-        cv.addLayout(titled("Where in the scene", self.over, "click a ring to open it"), 1)
-        g.addWidget(card, 0, 2, 2, 1)
-
-        g.setRowStretch(0, 3)
-        g.setRowStretch(1, 1)
-        g.setColumnStretch(0, 1)
-        g.setColumnStretch(1, 1)
+        cv.addStretch(1)
+        cv.addWidget(keys)
+        wrap = QVBoxLayout()
+        wrap.setContentsMargins(0, 12, 0, 12)
+        wrap.addWidget(card)
+        h.addLayout(wrap)
         return main
 
     # ---- data
 
     def reload(self):
         self.results = sorted(load_results(), key=lambda r: r["datetime"], reverse=True)
+        by_date: dict[str, dict] = {}
+        for sc in search.load().values():
+            by_date.setdefault(pass_key(sc["datetime"], sc["id"]), {})[sc["id"]] = sc
+        self.dates = {d: list(v.values()) for d, v in sorted(by_date.items())}
+        if getattr(self, "date", None) not in self.dates:
+            self.date = next(reversed(self.dates), None)
         keep = self.scene.currentData()
         self.scene.blockSignals(True)
         self.scene.clear()
@@ -311,8 +342,8 @@ class Window(QMainWindow):
         self.list.blockSignals(True)
         self.list.clear()
         for r, f in self.rows:
-            it = QListWidgetItem(f"{r['datetime'][:10]}   {f['speed']:.0f} m/s   {f['heading']:.0f}°\n"
-                                 f"{f['lat']:.4f}, {f['lon']:.4f}  ·  {f['bands']} bands")
+            it = QListWidgetItem(f"{self.label(f)}\n{r['datetime'][:10]}  ·  {f['speed']:.0f} m/s on "
+                                 f"{f['heading']:.0f}°  ·  {from_home(f['lat'], f['lon']).split(' of ')[0]}")
             self.list.addItem(it)
         self.list.blockSignals(False)
         total = sum(len(r["finds"]) for r in self.results)
@@ -326,13 +357,53 @@ class Window(QMainWindow):
         else:
             self.show_find(-1)
 
+    def label(self, f) -> str:
+        m = (f.get("aircraft") or {}).get("match")
+        if m:
+            return " ".join(x for x in (m.get("callsign"), m.get("type_code")) if x) or m["hex"]
+        return "Unidentified"
+
+    def show_date(self):
+        d = self.date
+        scenes = self.dates.get(d, []) if d else []
+        res = [r for r in self.results if pass_key(r["datetime"], r["scene"]) == d]
+        cur = self.rows[self.list.currentRow()] if 0 <= self.list.currentRow() < len(self.rows) else None
+        self.map.set_finds([{"key": r["key"], "n": f["n"], "lat": f["lat"], "lon": f["lon"],
+                             "selected": bool(cur and cur[0] is r and cur[1] is f)}
+                            for r in res for f in r["finds"]])
+        if not d:
+            self.map.set_date(None, [], "Use Get more scenes, on the left")
+            return
+        times = sorted({s["datetime"][11:16] for s in scenes})
+        n = sum(len(r["finds"]) for r in res)
+        skipped = sum(bool(r.get("skipped_for_cloud")) for r in res)
+        i = list(self.dates).index(d) + 1
+        cap = (f"Sentinel-2{d[-1]} · {times[0]} UTC · {n} find{'s' * (n != 1)}"
+               + (f" · {skipped} tile{'s' * (skipped != 1)} too cloudy" if skipped else "")
+               + f" · pass {i} of {len(self.dates)}")
+        if d != self.map.date or scenes != self.map.scenes:
+            self.map.set_date(d, scenes, cap)
+        else:
+            self.map.caption = cap
+            self.map.update()
+
+    def step_date(self, step):
+        ds = list(self.dates)
+        if not ds:
+            return
+        i = ds.index(self.date) if self.date in ds else len(ds) - 1
+        self.date = ds[max(0, min(len(ds) - 1, i + step))]
+        self.show_date()
+
     def show_find(self, i):
         if i < 0 or i >= len(self.rows):
-            for p in (self.cap, self.reb, self.over, *self.mono.values()):
+            for p in (self.cap, self.reb, *self.mono.values()):
                 p.marks, p.arrow = [], None
                 p.set(None)
             self.title.setText("No finds to show")
             self.facts.setText("")
+            self.map.set_frame(None)
+            self.show_date()
             return
         r, f = self.rows[i]
         z = np.load(FINDS / r["key"] / f"{f['n']}.npz")
@@ -344,49 +415,68 @@ class Window(QMainWindow):
         for b in BANDS:
             self.mono[b].set(render.mono(crops, b))
         t = r["datetime"]
-        self.title.setText(f"{f['speed']:.0f} m/s  ·  {f['heading']:.0f}°")
-        rows = [
-            ("When", f"{t[:10]} {t[11:19]} UTC"),
-            ("Where", f"{f['lat']:.5f}, {f['lon']:.5f}"),
-            ("Satellite", f"{(r.get('platform') or '').replace('sentinel-', 'Sentinel-').upper()[:11]}"
-                          f" · tile {r['scene'].split('_')[1]}"),
+        air = f.get("aircraft") or {}
+        m = air.get("match")
+        self.title.setText(self.label(f))
+        rows = [("When", f"{t[:10]} {t[11:19]} UTC"),
+                ("Where", f"{f['lat']:.5f}, {f['lon']:.5f}<br>{from_home(f['lat'], f['lon'])}")]
+        if m:
+            rows += [
+                ("Aircraft", " ".join(x for x in (m.get("maker"), m.get("type")) if x) or "type unknown"),
+                ("Flight", f"{m.get('callsign') or '?'} · {m.get('registration') or m['hex']}"
+                           + (f"<br>{m['owner']}" if m.get("owner") else "")),
+                ("Tracked", f"{m['alt_ft']:,} ft, {m['speed_m_s']:.0f} m/s"
+                            + (f" on {m['track_deg']:.0f}°" if m.get("track_deg") is not None else "")
+                            + f"<br>{m['km']:.1f} km from the find"),
+            ]
+        elif "error" in air:
+            rows.append(("Aircraft", "flight tracking not checked"))
+        elif air:
+            near = air.get("nearest_known_km")
+            rows.append(("Aircraft", "none broadcasting here<br>"
+                         + (f"nearest tracked one {near:.0f} km away<br>" if near is not None else "")
+                         + f"{air.get('known_within_150km', 0)} tracked within 150 km"))
+        rows += [
+            ("Measured", f"{f['speed']:.0f} m/s on {f['heading']:.0f}° (apparent)"),
             ("Copies", f"{f['bands']} of 4 bands, {f['span'] * 10:.0f} m end to end"),
             ("Line fit", f"{f['resid'] * 10:.0f} m off a straight line"),
             ("Overlay", f"{f.get('overlay', 0):.2f} match once rebuilt "
                         f"({f.get('overlay_before', 0):.2f} as captured)"),
             ("Sea noise", f"{f.get('noise', 1):.1f} × the scene's usual"),
-            ("Score", f"{f['score']:.2f}"),
+            ("Brightness", ", ".join(f"{b[0].upper()} {f['blobs'][b]['peak']:.0f}σ"
+                                     for b in BANDS if b in f["blobs"])),
         ]
-        for b in BANDS:
-            if b in f["blobs"]:
-                bl = f["blobs"][b]
-                rows.append((b.capitalize(), f"{bl['peak']:.0f}σ, {bl['area']} px"))
-            else:
-                rows.append((b.capitalize(), "not seen"))
         self.facts.setText("<table cellspacing=4>" + "".join(
-            f"<tr><td style='color:{MUTE}'>{k}&nbsp;&nbsp;</td><td>{v}</td></tr>" for k, v in rows)
-            + f"</table><p style='color:{MUTE};font-size:11.5px'>Speed is apparent: real speed "
-              f"and height both stretch the copies apart, and they are not separated yet.</p>")
-        ov = FINDS / r["key"] / "overview.jpg"
-        if ov.exists():
-            img = QImage(str(ov)).convertToFormat(QImage.Format_RGB888)
-            self.over.img = img
-            step = r["window"].get("overview_step", 8)
-            self.over.marks = [(g["col"] / step, g["row"] / step, HOT, g is f) for g in r["finds"]]
-            self.over.marks.sort(key=lambda m: m[3])
-            self._over_scene, self._over_step = r, step
-            self.over.update()
+            f"<tr><td style='color:{MUTE}' valign=top>{k}&nbsp;&nbsp;</td><td>{v}</td></tr>"
+            for k, v in rows)
+            + f"</table><p style='color:{MUTE};font-size:11.5px'>Measured speed is apparent: "
+              f"real speed and height both stretch the copies apart.</p>")
+        # frame on the map: where the 800 m crop sits, with the rebuilt object inside
+        frame = None
+        win = r.get("window", {})
+        if "transform" in win:
+            T = win["transform"]
+            to_ll = Transformer.from_crs(win["crs"], "EPSG:4326", always_xy=True)
+            r0, c0 = (int(v) for v in z["origin"])
+
+            def ll(row, col):
+                lon, lat = to_ll.transform(T[2] + T[0] * col, T[5] + T[4] * row)
+                return lat, lon
+            frame = {"nw": ll(r0, c0), "se": ll(r0 + 2 * render.HALF, c0 + 2 * render.HALF),
+                     "rebuilt": qimage(render.natural(crops, offs)),
+                     "captured": qimage(render.natural(crops))}
+        self.map.set_frame(frame)
+        self.date = pass_key(t, r["scene"])
+        self.show_date()
+        self.map.go_to(f["lat"], f["lon"], max(self.map.z, 13) if self._zoom_on_pick else None)
         self.cap.update()
 
-    def pick_on_overview(self, x, y):
-        r, step = getattr(self, "_over_scene", None), getattr(self, "_over_step", 8)
-        if not r:
-            return
-        best = min(r["finds"], key=lambda g: (g["col"] / step - x) ** 2 + (g["row"] / step - y) ** 2,
-                   default=None)
-        for i, (rr, ff) in enumerate(self.rows):
-            if rr is r and ff is best:
+    def pick_on_map(self, key, n):
+        for i, (r, f) in enumerate(self.rows):
+            if r["key"] == key and f["n"] == n:
+                self._zoom_on_pick = False
                 self.list.setCurrentRow(i)
+                self._zoom_on_pick = True
                 return
 
     # ---- fetching
@@ -444,10 +534,16 @@ def run(snapshot: str | None = None) -> None:
     w = Window()
     w.show()
     if snapshot:
-        from PySide6.QtCore import QTimer
+        state = {"n": 0}
 
         def snap():
+            state["n"] += 1
+            if state["n"] < 3 or (not w.map.idle() and state["n"] < 120):
+                return
+            timer.stop()
             w.grab().save(snapshot)
             app.quit()
-        QTimer.singleShot(400, snap)
+        timer = QTimer()
+        timer.timeout.connect(snap)
+        timer.start(500)
     sys.exit(app.exec())
