@@ -42,7 +42,11 @@ every heading right and every height within about 10%.
 Plus the cloud test: 4 Aug 2025 scene, 79 cloud patches on strips 1 to 4, red copy north of
 blue on every odd-strip patch and south on every even-strip patch.
 
-Not yet checked by a known aircraft: strips 2 to 9. Many unmatched objects are on strips 2
+Strip 2 (red first), land mode, 5 Aug 2026 near Denver: UAL2476 measured 66° against 73°
+reported, UAL2045 277° against 271°. Same pass, strip 1: UAL1320 257° / 247°, N888 266° /
+258°, SKW5506 282° / 272°, N422MP 43° / 56°. Heights were not compared for these.
+
+Not yet checked by a known aircraft: strips 3 to 9. Many unmatched objects are on strips 2
 to 5. The cloud check covers strips 1 to 4.
 
 Known weak points:
@@ -98,6 +102,26 @@ None of this removes a find. It adds labels.
 - What counts as compelling is one function, `compelling.reasons`: no flight match, not
   drifting with the wind, and fast, curved, hot, cold, still or seen twice. The labels are
   expected to change as we go.
+
+## Land mode (`ground=True` in `detect.py`, areas listed in `LAND_AOIS`)
+
+The sea search is untouched by it: five cached sea scenes give identical finds before and after.
+
+- Three steps differ from the sea search. Bright spots fixed to the ground are removed (the
+  middle value of the three visible bands, pixel by pixel). Grouping is replaced by a direct
+  search for blue, green and red spots on a line with the right spacing, either order. And
+  each copy must be bright in its own colour only (`purity`), which is what drops glints.
+- The lay-together match (`overlay`) is recorded but does not drop land finds: tracked
+  aircraft of one or two pixels among houses score badly on it.
+- Measured on the Red Rocks pass (5 Aug 2026, four tiles): 6 of about 17 tracked aircraft
+  found (UAL1320, SKW5506, N888, UAL2476, N422MP, UAL2045), no false finds. Missed: three jets too faint in
+  one colour, and all eight light aircraft. Red is the weak colour over reddish soil.
+- Lowering `LAND_Z` below 5 added only chance line-ups, all with poor purity.
+- Known gaps: a copy that lands on a bright roof fails the purity check; nothing slower than
+  about 40 m/s is looked for (`min_span`); the 0.5 purity cut rests on one glint and five
+  aircraft.
+- In busy airspace the 4 km flight match can name a chance line-up after a nearby airliner.
+  Check the measured speed and heading against the tracked ones before trusting a name.
 
 ## Other things to know
 

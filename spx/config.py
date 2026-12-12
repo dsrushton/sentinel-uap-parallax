@@ -22,7 +22,13 @@ AOIS = {
     "vb-core": (-75.90, 36.60, -75.30, 37.05),
     # Roughly the W-72 warning area, where the 2014-15 Navy sightings happened. Approximate.
     "w72": (-75.75, 36.20, -74.60, 37.30),
+    # Red Rocks Amphitheater, Morrison CO, and the Denver foothills around it (NUFORC 202722,
+    # 5 Aug 2026). All land.
+    "red-rocks": (-105.65, 39.25, -104.85, 40.00),
 }
+# Areas with no sea to speak of: every pixel is searched, not only open water. The finder was
+# tuned on water, so over land it sees high, fast aircraft and is unproven on low, slow ones.
+LAND_AOIS = {"red-rocks"}
 DEFAULT_AOI = "vb-core"
 
 # The four 10 m bands, by Earth Search asset key.

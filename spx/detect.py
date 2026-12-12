@@ -45,6 +45,7 @@ class Find:
     curved: bool = False  # the copies sit on a bend, not a straight line
     accel_px_s2: float = 0.0  # size of the bend, as an apparent acceleration
     line_resid_px: float = 0.0  # how far the copies miss a straight line
+    purity: float = 1.0  # land mode: 1 when each copy is bright in its own colour only
 
     @property
     def speed_m_s(self) -> float:
@@ -324,14 +325,109 @@ def extend(f: Find, blobs: list[Blob], cfg: DetectConfig) -> None:
             f.far = True
 
 
-def detect(bands: dict[str, np.ndarray], mask: np.ndarray, cfg: DetectConfig) -> Result:
+def remove_ground(zs: dict[str, np.ndarray], mask: np.ndarray, tile: int) -> dict[str, np.ndarray]:
+    """Over land the ground itself is full of bright spots: roofs, rock, roads. They sit in
+    the same pixel in every band, while a copy of something flying is bright in one band
+    only. So take away, pixel by pixel, the middle value of the three visible bands. A roof
+    cancels; a single-colour copy stays. Then measure the noise again on what is left."""
+    vis = [zs[b] for b in ("blue", "green", "red") if b in zs]
+    if len(vis) < 3:
+        return zs
+    mid = np.maximum(np.sort(np.stack(vis), axis=0)[1], 0)  # never brighten a shadow
+    out = {}
+    for n, z in zs.items():
+        r = np.where(mask, z - mid, 0).astype(np.float32)
+        # What is left is far calmer than the land was, so judge brightness against that.
+        sig, _ = noise_map(r, mask, tile)
+        full = np.repeat(np.repeat(sig, tile, axis=0), tile, axis=1)[:r.shape[0], :r.shape[1]]
+        out[n] = (r / full).astype(np.float32)
+    return out
+
+
+# Land mode. Kept out of DetectConfig so the sea search's settings fingerprint does not change.
+LAND_Z = 5.0  # blob threshold once the ground has been removed (the sea search uses z_thr)
+LAND_RADIUS = 60.0  # px between the blue and red copies
+LAND_TOL = 1.2  # px; how close the green copy must sit to its place on the blue-red line
+LAND_RESID = 1.0  # px; the three colours must fit a straight, evenly timed track this well
+LAND_PURITY = 0.5  # each copy must be at least this much brighter in its own colour
+
+
+def purity(bands: dict[str, np.ndarray], f: Find) -> float:
+    """How single-coloured the copies are, worst copy counting. At a real copy's pixel only
+    its own band is bright. A glint, a roof or a road marking is bright in the other visible
+    bands at the same pixel too. 1 is perfectly single-coloured, 0 is white."""
+    vis = [b for b in ("blue", "green", "red") if b in bands]
+    h, w = bands[vis[0]].shape
+    worst = 1.0
+    for name in vis:
+        if name not in f.blobs:
+            continue
+        r, c = int(round(f.blobs[name].row)), int(round(f.blobs[name].col))
+        r0, r1, c0, c1 = max(r - 15, 0), min(r + 16, h), max(c - 15, 0), min(c + 16, w)
+        ex = {b: bands[b][r0:r1, c0:c1] - np.median(bands[b][r0:r1, c0:c1]) for b in vis}
+        win = ex[name][max(r - 1 - r0, 0):r + 2 - r0, max(c - 1 - c0, 0):c + 2 - c0]
+        i = np.unravel_index(win.argmax(), win.shape)
+        pr, pc = max(r - 1 - r0, 0) + i[0], max(c - 1 - c0, 0) + i[1]
+        own = float(ex[name][pr, pc])
+        other = max(float(ex[b][pr, pc]) for b in vis if b != name)
+        worst = min(worst, 1.0 - max(other, 0.0) / own if own > 0 else 0.0)
+    return float(worst)
+
+
+def line_search(blobs: list[Blob], cfg: DetectConfig) -> list[Find]:
+    """Land mode's replacement for grouping. Over land there are too many stray spots for
+    'spots near each other' to work, so look for the pattern itself: a blue spot, a red spot
+    up to LAND_RADIUS away, and a green spot at the right fraction of the way between them.
+    Works for either recording order (blue first or red first): the fraction is the same."""
+    dt = cfg.dt
+    per = {n: [b for b in blobs if b.band == n] for n in ("blue", "green", "red")}
+    if any(not v for v in per.values()):
+        return []
+    pts = {n: np.array([[b.row, b.col] for b in v]) for n, v in per.items()}
+    trees = {n: cKDTree(p) for n, p in pts.items()}
+    frac = (dt["green"] - dt["blue"]) / (dt["red"] - dt["blue"])
+    cands = []
+    for i, near in enumerate(trees["red"].query_ball_point(pts["blue"], LAND_RADIUS)):
+        for j in near:
+            step = pts["red"][j] - pts["blue"][i]
+            if np.hypot(*step) < cfg.min_span:
+                continue
+            d, k = trees["green"].query(pts["blue"][i] + step * frac)
+            if d > LAND_TOL:
+                continue
+            best = {"blue": per["blue"][i], "green": per["green"][k], "red": per["red"][j]}
+            p0, v, rms = fit(best, dt)
+            if rms > LAND_RESID:
+                continue
+            cands.append((min(b.peak for b in best.values()), rms, best, p0, v, float(np.hypot(*step))))
+    out, used = [], set()
+    for peak, rms, best, p0, v, span in sorted(cands, key=lambda c: (-c[0], c[1])):
+        if any(id(b) in used for b in best.values()):
+            continue  # each spot belongs to one find: the brightest set wins
+        used.update(id(b) for b in best.values())
+        score = 0.75 * np.exp(-rms / 1.5) * min(1.0, np.log10(max(peak, 1.0)) / 1.5)
+        out.append(Find(float(p0[0]), float(p0[1]), best, (float(v[0]), float(v[1])), rms, span,
+                        float(score), line_resid_px=rms))
+    return out
+
+
+def detect(bands: dict[str, np.ndarray], mask: np.ndarray, cfg: DetectConfig,
+           ground: bool = False, keep_all: bool = False) -> Result:
+    """`ground=True` is for land: bright spots fixed to the ground are removed first, and
+    the lay-the-copies-together check is made on what is left, not on the raw picture."""
     blobs: list[Blob] = []
     counts, thrs, noise = {}, {}, {}
+    zs = {}
+    for name in BANDS:
+        if name in bands:
+            zs[name], noise[name] = anomaly(bands[name], mask, cfg.bg_size, cfg.noise_tile)
+    if ground:
+        zs = remove_ground(zs, mask, cfg.noise_tile)
     for name in BANDS:
         if name not in bands:
             continue
-        z, noise[name] = anomaly(bands[name], mask, cfg.bg_size, cfg.noise_tile)
-        t = cfg.z_thr
+        z = zs[name]
+        t = LAND_Z if ground else cfg.z_thr
         bb = find_blobs(z, name, t, cfg.max_blob_area)
         # A very busy scene can still throw up tens of thousands of blobs: raise the bar.
         while len(bb) > cfg.max_blobs_per_band and t < 40:
@@ -340,7 +436,12 @@ def detect(bands: dict[str, np.ndarray], mask: np.ndarray, cfg: DetectConfig) ->
         counts[name], thrs[name] = len(bb), t
         blobs.extend(bb)
     raw, surface, taken = [], 0, set()
-    for g in group(blobs, cfg.group_radius):
+    if ground:  # the near-infrared copy, where there is one, is added by `extend`
+        for m in line_search(blobs, cfg):
+            extend(m, blobs, cfg)
+            m.far = False
+            raw.append(m)
+    for g in ([] if ground else group(blobs, cfg.group_radius)):
         m = measure(g, cfg)
         if m == "surface":
             surface += 1
@@ -349,14 +450,21 @@ def detect(bands: dict[str, np.ndarray], mask: np.ndarray, cfg: DetectConfig) ->
                 extend(m, blobs, cfg)
             raw.append(m)
             taken.update(id(b) for b in m.blobs.values())
-    raw.extend(far_search(blobs, taken, cfg))
+    if not ground:
+        raw.extend(far_search(blobs, taken, cfg))
     finds = []
     for m in raw:
         i, j = int(m.row) // cfg.noise_tile, int(m.col) // cfg.noise_tile
         m.noise = float(max(n[min(max(i, 0), n.shape[0] - 1), min(max(j, 0), n.shape[1] - 1)]
                             for n in noise.values()))
-        m.overlay_before, m.overlay = overlay_match(bands, m)
-        if m.overlay >= cfg.min_overlay and m.overlay > m.overlay_before:
+        m.overlay_before, m.overlay = overlay_match(zs if ground else bands, m)
+        if ground:
+            # The lay-together match is recorded but not used to drop: a one- or two-pixel
+            # copy among houses scores badly on it even when it is a tracked aircraft.
+            m.purity = purity(bands, m)
+            if keep_all or m.purity >= LAND_PURITY:
+                finds.append(m)
+        elif keep_all or (m.overlay >= cfg.min_overlay and m.overlay > m.overlay_before):
             finds.append(m)
     finds.sort(key=lambda f: -f.score)
     return Result(finds, surface, counts, thrs)

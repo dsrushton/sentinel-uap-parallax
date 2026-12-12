@@ -22,7 +22,7 @@ from rasterio.windows import Window, from_bounds
 from scipy import ndimage
 
 from . import render
-from .config import AOIS, BANDS, DATA, PIXEL_M, ROOT, DetectConfig
+from .config import AOIS, BANDS, DATA, LAND_AOIS, PIXEL_M, ROOT, DetectConfig
 from .detect import Find, Result, detect
 
 DETECTIONS = DATA / "detections"
@@ -118,6 +118,7 @@ def _record(f: Find, i: int, to_ll, transform) -> dict:
         "curved": f.curved, "accel": round(f.accel_px_s2 * PIXEL_M, 1),
         "line_resid": round(f.line_resid_px, 2),
         "overlay": round(f.overlay, 2), "overlay_before": round(f.overlay_before, 2),
+        "purity": round(f.purity, 2),
         "blobs": {k: {"dr": round(b.row - f.row, 2), "dc": round(b.col - f.col, 2),
                       "peak": round(b.peak, 1), "area": b.area} for k, b in f.blobs.items()},
     }
@@ -150,11 +151,15 @@ def scan_scene(scene: dict, cfg: DetectConfig, use_cache: bool = False) -> dict 
     if got is None:
         return None
     bands, scl, transform, crs = got
-    mask = water_mask(scl, bands, cfg)
+    if scene["aoi"] in LAND_AOIS:  # search all the ground the satellite imaged
+        mask = np.all([b > 0 for b in bands.values()], axis=0)
+    else:
+        mask = water_mask(scl, bands, cfg)
     # Cloud inside the window we scan. The catalogue's figure is for the whole 110 km tile.
     cloud = float(np.isin(scl, SCL_CLOUD).mean())
     skipped = cloud > cfg.max_window_cloud
-    res = Result([], 0, {}, {}) if skipped else detect(bands, mask, cfg)
+    res = (Result([], 0, {}, {}) if skipped
+           else detect(bands, mask, cfg, ground=scene["aoi"] in LAND_AOIS))
     to_ll = Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
     key = f"{scene['id']}__{scene['aoi']}"
     from . import store
@@ -182,6 +187,7 @@ def scan_scene(scene: dict, cfg: DetectConfig, use_cache: bool = False) -> dict 
         "window": {"shape": [h, w], "pixel_m": PIXEL_M, "overview_step": 8,
                    "transform": list(transform)[:6], "crs": crs},
         "water_fraction": round(float(mask.mean()), 4),
+        "searched": "all ground" if scene["aoi"] in LAND_AOIS else "open water",
         "window_cloud": round(cloud, 4), "skipped_for_cloud": skipped,
         "surface_objects": res.surface,
         "blobs_per_band": res.blobs_per_band, "thr_per_band": res.thr_per_band,
