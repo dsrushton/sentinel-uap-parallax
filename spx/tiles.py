@@ -7,6 +7,7 @@ and kept in data/tiles/, so a place is fetched once.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import math
 import urllib.request
@@ -67,12 +68,22 @@ _BOUNDS: dict[str, tuple] = {}  # scene file -> its extent in web-mercator metre
 
 def scene_tile(date: str, scenes: list[dict], z: int, x: int, y: int) -> Image.Image | None:
     """RGBA tile of that date's scenes, or None where they have no picture."""
-    path = TILES / "s2" / date.replace(" ", "_") / str(z) / f"{x}_{y}.png"
+    # A saved square is only good for the scenes it was made from. When more scenes of the
+    # pass are listed later (a new search area), squares go in a new folder named for the
+    # set of scenes, so the new ones show. Squares from before that were completely filled
+    # are still used; part-filled and empty ones are made again. Nothing is deleted.
+    day = date.replace(" ", "_")
+    tag = hashlib.sha1("|".join(sorted(s["id"] for s in scenes)).encode()).hexdigest()[:8]
+    path = TILES / "s2" / f"{day}__{tag}" / str(z) / f"{x}_{y}.png"
     empty = path.with_suffix(".none")
     if path.exists():
         return Image.open(path).convert("RGBA")
     if empty.exists():
         return None
+    for older in sorted((TILES / "s2").glob(f"{day}*/{z}/{x}_{y}.png")):
+        img = Image.open(older).convert("RGBA")
+        if img.getextrema()[3][0] == 255:  # no gaps in it
+            return img
     bounds = tile_bounds(z, x, y)
     out = np.zeros((TILE, TILE, 4), np.uint8)
     resampling = Resampling.nearest if z > NATIVE_ZOOM else Resampling.bilinear

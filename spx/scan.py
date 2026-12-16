@@ -86,8 +86,35 @@ def read_scene(scene: dict, use_cache: bool = False):
     scl = arrs.pop("scl")
     if use_cache:
         CACHE.mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(cache, scl=scl, transform=np.array(transform)[:6], crs=crs, **arrs)
+        part = cache.with_name(cache.stem + ".part.npz")  # so a stopped run leaves no half file
+        np.savez_compressed(part, scl=scl, transform=np.array(transform)[:6], crs=crs, **arrs)
+        part.replace(cache)
     return {b: a.astype(np.float32) for b, a in arrs.items()}, scl, transform, crs
+
+
+def cache_file(scene: dict):
+    return CACHE / f"{scene['id']}__{scene['aoi']}.npz"
+
+
+def keep_pass(key: str):
+    """Save the scan pixels of every listed scene of one pass. Yields a line per scene.
+    Scenes already saved are left as they are."""
+    from . import search, store
+    scenes = sorted((s for s in search.load().values()
+                     if store.pass_key(s["datetime"], s["id"]) == key),
+                    key=lambda s: (s["id"], s["aoi"]))
+    yield f"{len(scenes)} scenes in the pass of {key}"
+    for s in scenes:
+        f, name = cache_file(s), f"{s['id'].split('_')[1]} {s['aoi']}"
+        try:
+            if f.exists():
+                yield f"  {name}: already kept"
+            elif read_scene(s, use_cache=True) is None:
+                yield f"  {name}: no overlap with the area"
+            else:
+                yield f"  {name}: kept, {f.stat().st_size / 1e6:.0f} MB"
+        except Exception as e:  # one refused file must not stop the rest
+            yield f"  {name}: FAILED {type(e).__name__}: {e}"
 
 
 def water_mask(scl: np.ndarray, bands: dict[str, np.ndarray], cfg: DetectConfig) -> np.ndarray:
@@ -146,12 +173,27 @@ def _save_crops(path, bands: dict[str, np.ndarray], f: Find, cfg: DetectConfig) 
                         **{b: render.crop(bands[b], r0, c0, half).astype(np.uint16) for b in BANDS})
 
 
-def scan_scene(scene: dict, cfg: DetectConfig, use_cache: bool = False) -> dict | None:
+def is_land(scene: dict, land: bool | None = None) -> bool:
+    """Search this scene the land way? `land` is the toggle; None means the area's default."""
+    return scene["aoi"] in LAND_AOIS if land is None else land
+
+
+def result_key(scene: dict, land: bool | None = None) -> str:
+    """A scene searched the other way from its area's default is kept beside the usual
+    result, not over it."""
+    key = f"{scene['id']}__{scene['aoi']}"
+    ground = is_land(scene, land)
+    return key if ground == (scene["aoi"] in LAND_AOIS) else f"{key}__{'land' if ground else 'sea'}"
+
+
+def scan_scene(scene: dict, cfg: DetectConfig, use_cache: bool = False,
+               land: bool | None = None) -> dict | None:
+    ground = is_land(scene, land)
     got = read_scene(scene, use_cache)
     if got is None:
         return None
     bands, scl, transform, crs = got
-    if scene["aoi"] in LAND_AOIS:  # search all the ground the satellite imaged
+    if ground:  # search all the ground the satellite imaged
         mask = np.all([b > 0 for b in bands.values()], axis=0)
     else:
         mask = water_mask(scl, bands, cfg)
@@ -159,9 +201,9 @@ def scan_scene(scene: dict, cfg: DetectConfig, use_cache: bool = False) -> dict 
     cloud = float(np.isin(scl, SCL_CLOUD).mean())
     skipped = cloud > cfg.max_window_cloud
     res = (Result([], 0, {}, {}) if skipped
-           else detect(bands, mask, cfg, ground=scene["aoi"] in LAND_AOIS))
+           else detect(bands, mask, cfg, ground=ground))
     to_ll = Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
-    key = f"{scene['id']}__{scene['aoi']}"
+    key = result_key(scene, land)
     from . import store
     out_dir = store.scene_dir(key)  # under the day this search is run
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -187,7 +229,7 @@ def scan_scene(scene: dict, cfg: DetectConfig, use_cache: bool = False) -> dict 
         "window": {"shape": [h, w], "pixel_m": PIXEL_M, "overview_step": 8,
                    "transform": list(transform)[:6], "crs": crs},
         "water_fraction": round(float(mask.mean()), 4),
-        "searched": "all ground" if scene["aoi"] in LAND_AOIS else "open water",
+        "searched": "all ground" if ground else "open water",
         "window_cloud": round(cloud, 4), "skipped_for_cloud": skipped,
         "surface_objects": res.surface,
         "blobs_per_band": res.blobs_per_band, "thr_per_band": res.thr_per_band,
@@ -205,10 +247,20 @@ def scan_scene(scene: dict, cfg: DetectConfig, use_cache: bool = False) -> dict 
     return out
 
 
-def already_scanned(scene: dict, cfg: DetectConfig) -> bool:
+def already_scanned(scene: dict, cfg: DetectConfig, land: bool | None = None) -> bool:
     from . import store
-    res = store.latest(f"{scene['id']}__{scene['aoi']}")
-    return bool(res) and res["versions"]["config"] == cfg.fingerprint()
+    res = store.latest(result_key(scene, land))
+    if not res:
+        return False
+    # The cloud limit only decides whether a scene is searched, not what the search finds,
+    # so a change to it makes a scene due again only if it was skipped and would now pass.
+    def rest(values):
+        return {k: v for k, v in values.items() if k != "max_window_cloud"}
+    then = res["versions"].get("config_values")
+    now = json.loads(json.dumps(asdict(cfg)))
+    if then is None or rest(then) != rest(now):
+        return res["versions"]["config"] == cfg.fingerprint()
+    return not (res.get("skipped_for_cloud") and res["window_cloud"] <= cfg.max_window_cloud)
 
 
 def load_results() -> list[dict]:

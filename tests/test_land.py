@@ -49,3 +49,14 @@ def test_a_glint_lined_up_with_two_roofs_is_dropped_for_not_being_single_coloure
     for b in ("blue", "red"):  # the green copy is now white: bright in every colour there
         bands[b][r - 1:r + 2, c - 1:c + 2] += 450
     assert detect(bands, mask, CFG, ground=True).finds == []
+
+
+def test_toggle_keeps_the_other_search_beside_the_usual_one():
+    from spx.scan import is_land, result_key
+    sea = {"id": "S", "aoi": "vb-core"}
+    rocks = {"id": "S", "aoi": "red-rocks"}
+    assert not is_land(sea) and is_land(rocks)  # each area's usual setting
+    assert is_land(sea, True) and not is_land(rocks, False)  # the toggle wins
+    assert result_key(sea) == result_key(sea, False) == "S__vb-core"
+    assert result_key(sea, True) == "S__vb-core__land"  # never written over the sea result
+    assert result_key(rocks) == "S__red-rocks" and result_key(rocks, False) == "S__red-rocks__sea"

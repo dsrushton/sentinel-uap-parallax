@@ -23,8 +23,16 @@ def main(argv=None) -> None:
     s.add_argument("--limit", type=int, default=0, help="at most this many scenes")
     s.add_argument("--scene", help="only scenes whose id contains this text")
     s.add_argument("--redo", action="store_true", help="scan again even if already done")
+    m = s.add_mutually_exclusive_group()
+    m.add_argument("--land", dest="land", action="store_true", default=None,
+                   help="search every pixel the land way (default: what the area is set to)")
+    m.add_argument("--sea", dest="land", action="store_false",
+                   help="search open water only, the sea way")
     s.add_argument("--cache", action="store_true",
                    help="keep the pixels in data/cache (about 100 MB a scene) for re-runs")
+
+    s = sub.add_parser("keep", help="save the scan pixels of one pass in data/cache")
+    s.add_argument("--pass", dest="key", required=True, help='as the app names it: "2026-12-08 S2A"')
 
     sub.add_parser("annotate", help="redo strip, heading, hover, wind and heat for saved finds")
     sub.add_parser("compelling", help="refresh the compelling folder from saved finds")
@@ -46,15 +54,18 @@ def main(argv=None) -> None:
         from .search import load
         todo = [s for s in load().values() if s["aoi"] == a.aoi
                 and (not a.scene or a.scene in s["id"])
-                and (a.redo or not already_scanned(s, cfg))]
+                and (a.redo or not already_scanned(s, cfg, a.land))]
         todo.sort(key=lambda s: s["datetime"], reverse=True)
+        from .store import load_kept, pass_key
+        kept = load_kept()  # a pass ticked "Keep" in the app has its pixels saved
         if a.limit:
             todo = todo[:a.limit]
         print(f"{len(todo)} scenes to scan (config {cfg.fingerprint()})", flush=True)
         for s in todo:
             t = time.time()
             try:
-                out = scan_scene(s, cfg, a.cache)
+                keep = a.cache or pass_key(s["datetime"], s["id"]) in kept
+                out = scan_scene(s, cfg, keep, a.land)
             except Exception as e:  # one bad scene must not stop a long run
                 print(f"  {s['id']}: FAILED {type(e).__name__}: {e}")
                 continue
@@ -66,6 +77,13 @@ def main(argv=None) -> None:
                 continue
             print(f"  {s['id']}: cloud {out['window_cloud']:.0%}, {len(out['finds'])} finds, "
                   f"{out['surface_objects']} on the surface, {time.time() - t:.0f}s", flush=True)
+
+    elif a.cmd == "keep":
+        from .scan import keep_pass
+        from .store import set_kept
+        set_kept(a.key, True)
+        for line in keep_pass(a.key):
+            print(line, flush=True)
 
     elif a.cmd == "annotate":
         from .annotate import annotate_all

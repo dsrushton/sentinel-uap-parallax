@@ -13,17 +13,19 @@ from PySide6.QtCore import QDate, QPointF, QProcess, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDateEdit, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
-                               QPlainTextEdit, QPushButton, QSlider, QSpinBox, QSplitter,
+                               QInputDialog, QMessageBox, QPlainTextEdit, QPushButton, QSlider, QSpinBox, QSplitter,
                                QVBoxLayout, QWidget)
 
 from pyproj import Transformer
 
 from . import render, search
-from .config import AOIS, BANDS, BAND_NAMES, DEFAULT_AOI, ROOT
-from .annotate import link_passes
+from . import config
+from .config import AOIS, BANDS, BAND_NAMES, DEFAULT_AOI, LAND_AOIS, ROOT
+from .annotate import link_passes, mark_clouds
 from .mapview import MapView, from_home
 from . import compelling, store
-from .scan import load_results
+from .scan import cache_file, load_results
+from .store import pass_key
 
 # Same palette as the CADORS map.
 BG, PANEL, PANEL2, LINE = "#141517", "#1c1d20", "#232529", "#34363c"
@@ -62,9 +64,17 @@ QSplitter::handle {{ background: {LINE}; }}
 """
 
 
-def pass_key(datetime_: str, scene_id: str) -> str:
-    """One overpass: the date and which satellite. Two satellites can pass minutes apart."""
-    return f"{datetime_[:10]} {scene_id.split('_')[0]}"
+def corners(res: dict) -> list[tuple[float, float]]:
+    """The part of a scene that was read for its search area, as (lat, lon) for NW, NE, SE, SW."""
+    if "_corners" not in res:
+        from rasterio.warp import transform
+        win = res["window"]
+        a, _, x0, _, e, y0 = win["transform"]
+        h, w = win["shape"]
+        xs, ys = [x0, x0 + a * w, x0 + a * w, x0], [y0, y0, y0 + e * h, y0 + e * h]
+        lon, lat = transform(win["crs"], "EPSG:4326", xs, ys)
+        res["_corners"] = list(zip(lat, lon))
+    return res["_corners"]
 
 
 def qimage(a: np.ndarray) -> QImage:
@@ -166,6 +176,27 @@ class Window(QMainWindow):
         split.setCollapsible(0, False)
         self.setCentralWidget(split)
         self.reload()
+        # A scan run outside the app (from the command line) adds results while the window is
+        # open. Look every few seconds and take them in.
+        self._seen = self._newest()
+        self._watch = QTimer(self)
+        self._watch.timeout.connect(self._check_new)
+        self._watch.start(8000)
+
+    def _newest(self) -> float:
+        files = store.RUNS.glob("*/*/result.json") if store.RUNS.exists() else []
+        return max((f.stat().st_mtime for f in files), default=0.0)
+
+    def _check_new(self):
+        newest = self._newest()
+        if newest > self._seen and self.proc is None:
+            self._seen = newest
+            m, keep = self.map, (self.date, self.map.cx, self.map.cy, self.map.z)
+            self.reload_keep()  # this goes to the selected find: come back to what was on show
+            if keep[0] in self.dates:
+                self.date = keep[0]
+            m.cx, m.cy, m.z = keep[1:]
+            self.show_date()
 
     # ---- layout
 
@@ -224,10 +255,16 @@ class Window(QMainWindow):
         self.kind = QComboBox()
         for text, key in (("All kinds", "all"), ("Compelling", "compelling"), ("Curved tracks", "curved"),
                           ("Standing still or drifting", "still"), ("Hot in infrared", "hot"),
-                          ("Seen in two passes", "twice")):
+                          ("Seen in two passes", "twice"),
+                          ("Cloud, most likely", "cloud")):
             self.kind.addItem(text, key)
         self.kind.currentIndexChanged.connect(self.refill)
         top.addWidget(self.kind)
+        self.clouds = QCheckBox("Show cloud")
+        self.clouds.setToolTip("Finds with two or more signs of being cloud are hidden from the\n"
+                               "list and the map unless this is ticked. They are kept, not deleted.")
+        self.clouds.clicked.connect(self.refill)
+        top.addWidget(self.clouds)
 
         self.speed_lab = h2("Apparent speed")
         top.addWidget(self.speed_lab)
@@ -266,6 +303,17 @@ class Window(QMainWindow):
         g.addWidget(self.area, 1, 0)
         g.addWidget(self.cloud, 1, 1)
         get.addLayout(g)
+        self.draw = QPushButton("Draw a new search area")
+        self.draw.setCheckable(True)
+        self.draw.setToolTip("Press, then drag a box on the map. You are asked for a name, and the\n"
+                             "box is saved as a search area. Esc cancels.")
+        get.addWidget(self.draw)
+        self.land = QCheckBox("Search over land")
+        self.land.setToolTip("Off: open water only, the sea search. On: every pixel, with the "
+                             "land search. Each area starts on its usual setting.")
+        self.area.currentTextChanged.connect(lambda a: self.land.setChecked(a in LAND_AOIS))
+        self.land.setChecked(DEFAULT_AOI in LAND_AOIS)
+        get.addWidget(self.land)
         self.go = QPushButton("Find and scan")
         self.go.clicked.connect(self.fetch)
         get.addWidget(self.go)
@@ -287,6 +335,11 @@ class Window(QMainWindow):
         self.map = MapView()
         self.map.findClicked.connect(self.pick_on_map)
         self.map.dateStep.connect(self.step_date)
+        self.map.datePicked.connect(self.pick_date)
+        self.map.keepToggled.connect(self.keep_pass)
+        self.draw.clicked.connect(self.map.set_drawing)
+        self.map.drawingChanged.connect(self.draw.setChecked)
+        self.map.areaDrawn.connect(self.name_area)
 
         self.cap = Picture()
         self.reb = Picture(smooth=True)
@@ -295,15 +348,18 @@ class Window(QMainWindow):
         lg.setContentsMargins(14, 8, 0, 10)
         lg.setSpacing(12)
         box = titled("As captured", self.cap, "800 m across")
-        self.nir_btn = QPushButton("Near-infrared in magenta")
+        self.nir_btn = QPushButton("Near-infrared: magenta")
         self.nir_btn.setCheckable(True)
         self.nir_btn.setChecked(True)
         self.nir_btn.clicked.connect(self.redraw_captured)
-        self.heat_btn = QPushButton("Heat bands in orange and white")
+        self.heat_btn = QPushButton("Heat: orange and white")
         self.heat_btn.setCheckable(True)
         self.heat_btn.setChecked(True)
         self.heat_btn.clicked.connect(self.redraw_captured)
-        btns = QHBoxLayout()
+        self.nir_btn.setToolTip("Show the near-infrared copy in magenta.")
+        self.heat_btn.setToolTip("Show the two heat-band copies: 1.6 micrometres in orange, "
+                                 "2.2 in white.")
+        btns = QVBoxLayout()  # one above the other, so the words fit in a narrow window
         btns.setSpacing(5)
         btns.addWidget(self.nir_btn)
         btns.addWidget(self.heat_btn)
@@ -337,7 +393,7 @@ class Window(QMainWindow):
         self.facts.setWordWrap(True)
         self.facts.setTextInteractionFlags(Qt.TextSelectableByMouse)
         keys = QLabel("<b>Map keys</b><br>Arrows: jump a screen &nbsp;·&nbsp; + − zoom<br>"
-                      ", . : pass before / after<br>F: rebuilt / as captured / frame only<br>"
+                      ", . : pass before / after (or the date boxes on the map)<br>F or click in the square: rebuilt / as captured<br>"
                       "B: imagery on / off &nbsp;·&nbsp; Home: search area")
         keys.setStyleSheet(f"color:{MUTE};font-size:11.5px")
         keys.setWordWrap(True)
@@ -364,6 +420,7 @@ class Window(QMainWindow):
     def reload(self):
         self.results = sorted(load_results(), key=lambda r: r["datetime"], reverse=True)
         link_passes(self.results)
+        mark_clouds(self.results)
         labels = compelling.load_labels()
         for r in self.results:  # your label if there is one, the rules otherwise
             for f in r["finds"]:
@@ -385,6 +442,8 @@ class Window(QMainWindow):
         for sc in search.load().values():
             by_date.setdefault(pass_key(sc["datetime"], sc["id"]), {})[sc["id"]] = sc
         self.dates = {d: list(v.values()) for d, v in sorted(by_date.items())}
+        self.map.set_dates(list(self.dates))
+        self.map.set_kept(store.load_kept())
         if getattr(self, "date", None) not in self.dates:
             self.date = next(reversed(self.dates), None)
         keep = self.scene.currentData()
@@ -419,7 +478,7 @@ class Window(QMainWindow):
         kind = self.kind.currentData()
         self.rows = [(r, f) for r in self.results if key in (None, r["key"])
                      for f in r["finds"] if f["bands"] >= need and f["speed"] >= lo and match_ok(f)
-                     and (kind == "all" or kind in self.tags(f))]
+                     and (kind == "all" or kind in self.tags(f)) and self.shown(f)]
         self.rows.sort(key=lambda rf: -rf[1]["score"])
         self.list.blockSignals(True)
         self.list.clear()
@@ -433,10 +492,16 @@ class Window(QMainWindow):
                            f"{len(self.rows)} of {total} finds shown, from "
                            f"{len(self.results) - skipped} scanned scenes"
                            + (f" ({skipped} more skipped for cloud)." if skipped else "."))
+        hidden = sum(bool(f.get("cloud")) for r in self.results for f in r["finds"])
+        self.clouds.setText(f"Show cloud ({hidden} find{'s' * (hidden != 1)} that look like cloud)")
         if self.rows:
             self.list.setCurrentRow(0)
         else:
             self.show_find(-1)
+
+    def shown(self, f) -> bool:
+        """Cloud is hidden unless asked for, by the tick box or the Kind filter."""
+        return not f.get("cloud") or self.clouds.isChecked() or self.kind.currentData() == "cloud"
 
     def item_text(self, r, f) -> str:
         return (f"{self.label(f)}\n{r['datetime'][:10]}  ·  {f['speed']:.0f} m/s on "
@@ -455,7 +520,9 @@ class Window(QMainWindow):
         matched = bool((f.get("aircraft") or {}).get("match"))
         if f.get("curved") or (f.get("track6") or {}).get("curved"):
             t["curved"] = "curved track"
-        if (f.get("wind") or {}).get("drifting"):
+        if f.get("cloud"):
+            t["cloud"] = "cloud, most likely"
+        elif (f.get("wind") or {}).get("drifting"):
             t["still"] = "drifts with the wind"
         elif f.get("hover") and not matched:
             t["still"] = "along the track only"
@@ -484,22 +551,93 @@ class Window(QMainWindow):
         cur = self.rows[self.list.currentRow()] if 0 <= self.list.currentRow() < len(self.rows) else None
         self.map.set_finds([{"key": r["key"], "n": f["n"], "lat": f["lat"], "lon": f["lon"],
                              "selected": bool(cur and cur[0] is r and cur[1] is f)}
-                            for r in res for f in r["finds"]])
+                            for r in res for f in r["finds"] if self.shown(f)])
         if not d:
+            self.map.set_regions([])
             self.map.set_date(None, [], "Use Get more scenes, on the left")
             return
         times = sorted({s["datetime"][11:16] for s in scenes})
-        n = sum(len(r["finds"]) for r in res)
+        n = sum(self.shown(f) for r in res for f in r["finds"])
+        hidden = sum(len(r["finds"]) for r in res) - n
         skipped = sum(bool(r.get("skipped_for_cloud")) for r in res)
         i = list(self.dates).index(d) + 1
         cap = (f"Sentinel-2{d[-1]} · {times[0]} UTC · {n} find{'s' * (n != 1)}"
+               + (f" · {hidden} cloud hidden" if hidden else "")
                + (f" · {skipped} tile{'s' * (skipped != 1)} too cloudy" if skipped else "")
                + f" · pass {i} of {len(self.dates)}")
+        # What was searched on this pass, to outline on the map.
+        done = {r["key"].split("__land")[0].split("__sea")[0] for r in res}
+        listed = {f"{sc['id']}__{sc['aoi']}" for sc in search.load().values()
+                  if pass_key(sc["datetime"], sc["id"]) == d}
+        waiting = len(listed - done)
+        self.map.set_regions(
+            [{"corners": corners(r), "skipped": bool(r.get("skipped_for_cloud")),
+              "cloud": r.get("window_cloud", 0)} for r in res if r.get("window")],
+            f"Outlined in green: searched ({len(res) - skipped})"
+            + (f" · dashed orange: too cloudy ({skipped})" if skipped else "")
+            + (f" · no outline: not searched yet ({waiting})" if waiting else "")
+            + self.kept_note(d))
         if d != self.map.date or scenes != self.map.scenes:
             self.map.set_date(d, scenes, cap)
         else:
             self.map.caption = cap
             self.map.update()
+
+    def kept_note(self, d) -> str:
+        """For a pass ticked Keep: how many of its scenes have their scan pictures saved."""
+        if d not in self.map.kept:
+            return ""
+        files = [cache_file(sc) for sc in search.load().values()
+                 if pass_key(sc["datetime"], sc["id"]) == d]
+        return f" · kept: {sum(f.exists() for f in files)} of {len(files)} scan pictures saved"
+
+    def keep_pass(self, key, on):
+        """Keep was ticked or unticked for a pass. Ticking fetches its scan pictures."""
+        store.set_kept(key, on)
+        self.map.set_kept(store.load_kept())
+        if on:
+            self.log.appendPlainText(f"Keeping the pass of {key}…")
+            self.queue.append(["keep", "--pass", key])
+            if self.proc is None:
+                self.go.setEnabled(False)
+                self.go.setText("Working…")
+                self._next()
+        else:
+            self.log.appendPlainText(f"{key} no longer marked to keep. Nothing was deleted.")
+        self.show_date()
+
+    def name_area(self, bbox):
+        """A box was dragged on the map: ask what to call it and save it as a search area."""
+        w, s, e, n = bbox
+        km_h = (n - s) * 111.0
+        km_w = (e - w) * 111.0 * np.cos(np.radians((n + s) / 2))
+        if min(km_w, km_h) < 5:
+            QMessageBox.information(self, "New search area", "That box is under 5 km across, "
+                                    "too small to search. Zoom in and draw it again.")
+            return
+        text = ""
+        while True:
+            text, ok = QInputDialog.getText(
+                self, "New search area",
+                f"About {km_w:.0f} km wide and {km_h:.0f} km tall.\n"
+                "Name for this area (letters, numbers and hyphens):", text=text)
+            if not ok:
+                return
+            try:
+                name = config.add_area(text, bbox)
+                break
+            except ValueError as err:
+                QMessageBox.warning(self, "New search area", str(err))
+        self.area.addItem(name)
+        self.area.setCurrentText(name)
+        self.map.update()
+        self.log.appendPlainText(f"New search area {name}: {km_w:.0f} × {km_h:.0f} km. Set the "
+                                 "dates and press Find and scan to search it.")
+
+    def pick_date(self, key):
+        if key in self.dates:
+            self.date = key
+            self.show_date()
 
     def step_date(self, step):
         ds = list(self.dates)
@@ -593,6 +731,8 @@ class Window(QMainWindow):
                                  f" off by {wind['mismatch_m_s']:.0f} m/s<br>cloud, contrail or balloon"))
         elif wind:
             rows.append(("Wind", f"not drifting: closest fit is off by {wind['mismatch_m_s']:.0f} m/s"))
+        if f.get("cloud"):
+            rows.append(("Cloud", "<b>most likely cloud</b><br>" + "<br>".join(f["cloud"]["signs"])))
         if hover and not m:
             rows.append(("Along track", f"copies offset straight along the satellite's track."
                                         f"<br>Standing still at {hover['height_ft']:,.0f} ft, or flying"
@@ -692,7 +832,7 @@ class Window(QMainWindow):
         self.queue = [
             ["search", "--aoi", aoi, "--start", self.d0.date().toString("yyyy-MM-dd"),
              "--end", self.d1.date().toString("yyyy-MM-dd"), "--max-cloud", str(self.cloud.value())],
-            ["scan", "--aoi", aoi],  # raw pixels are not kept; only crops around finds
+            ["scan", "--aoi", aoi, "--land" if self.land.isChecked() else "--sea"],  # raw pixels are not kept; only crops around finds
         ]
         self.log.clear()
         self.go.setEnabled(False)
@@ -701,13 +841,17 @@ class Window(QMainWindow):
 
     def _next(self, *_):
         if self.proc is not None:
-            self.reload()
+            if self.job == "keep":  # nothing new to list: stay on the pass being looked at
+                self.show_date()
+            else:
+                self.reload()
         if not self.queue:
             self.proc = None
             self.go.setEnabled(True)
             self.go.setText("Find and scan")
             return
         args = self.queue.pop(0)
+        self.job = args[0]
         self.proc = QProcess(self)
         self.proc.setWorkingDirectory(str(ROOT))
         self.proc.setProcessChannelMode(QProcess.MergedChannels)
@@ -721,6 +865,8 @@ class Window(QMainWindow):
             self.log.appendPlainText(text)
             if "finds" in text:
                 self.reload_keep()
+            elif "kept" in text:
+                self.show_date()
 
     def reload_keep(self):
         row = self.list.currentRow()

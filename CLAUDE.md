@@ -46,7 +46,32 @@ Strip 2 (red first), land mode, 5 Aug 2026 near Denver: UAL2476 measured 66° ag
 reported, UAL2045 277° against 271°. Same pass, strip 1: UAL1320 257° / 247°, N888 266° /
 258°, SKW5506 282° / 272°, N422MP 43° / 56°. Heights were not compared for these.
 
-Not yet checked by a known aircraft: strips 3 to 9. Many unmatched objects are on strips 2
+`coast-ne` scan (15 December 2026; passes of 30 Nov, 2 Dec and 12 Dec 2026): 27 more matched
+aircraft, headings right on strips 1, 2, 3 (ten aircraft), 4, 5, 6, 9, 11 and 12. Examples:
+strip 3 SCORE23 235° / 210°, strip 4 N441UC 31° / 40°, strip 5 VXP1181 236° / 220°, strip 6
+VA01 268° / 281°, strip 9 SWA1031 86° / 101°. Heights were not compared. Two finds came out
+opposite to the name they were given (39.535, -74.129 named PDT6104; 38.963, -74.784 named
+N5354R), but in both cases the same aircraft is also matched, heading right, to another find
+on the same strip: these are wrong names from the 4 km match, not a strip error.
+
+`coast-li` scan (15 December 2026; passes of 2, 9 and 12 Dec 2026): 51 matched aircraft,
+headings right on every strip from 1 to 11, including the last two unchecked ones: strip 7
+N769GA 71° / 84° and N280WA 72° / 81°, strip 8 N949WW 37° / 43° and JBU2220 265° / 251°.
+None opposite. Three slow light aircraft were 48° to 56° off (N8222D, N5666R, N24447).
+Heights were not compared.
+
+**One opposite heading, from a strip edge (found 15 December 2026).** `coast-bos`, Sentinel-2A
+pass of 8 Dec 2026, 43.011, -68.748: measured 231° against N887MM (Gulfstream G550, 45,000 ft)
+reporting 65°. The speed fits (379 m/s apparent against 294 reported plus the height push) and
+the heading before the strip turn-round was 51°, so it is that aircraft with the wrong strip:
+placed on strip 2 (red first), 664 m from the strip edge, just outside the 600 m "uncertain"
+margin, and marked certain. Its red copy is missing, which also fits a strip edge. The height
+from copies came out at -164,500 ft, which is a second sign of a wrong strip. So the order
+rule held and the strip assignment failed: the 600 m margin (`EDGE_M` in `geometry.py`) is too
+narrow, at least for an object at 45,000 ft. Not changed yet.
+
+Every strip from 1 to 12 has now been checked by a known aircraft. Before these two scans,
+strips 3 to 9 had not. Many unmatched objects are on strips 2
 to 5. The cloud check covers strips 1 to 4.
 
 Known weak points:
@@ -70,6 +95,17 @@ None of this removes a find. It adds labels.
   hover as fact.
 - **Wind** (`wind.py`): fits or does not fit something drifting with the wind at some
   height. Fits have so far been cirrus scraps, contrail pieces and small clouds.
+- **Cloud, most likely** (`annotate.py`, `mark_clouds`; worked out when results are loaded,
+  like "seen in two passes", not saved in the result). A find with no flight match is labelled
+  cloud when it shows two or more of four signs: it moves with the wind; three or more other
+  finds within 60 km in the same pass move the same way (within 12 m/s); its bands already
+  overlap as captured (`overlay_before` 0.3 or more: a wide shape barely shifted); its biggest
+  copy is 100 pixels or more (the largest matched aircraft is 38; it was 60 at first). Measured 15 December 2026 on
+  186 distinct finds: 0 of 102 matched aircraft showed two signs (7 showed one: four land-mode
+  jets and two slow light aircraft on the overlap sign, TCN751 on the wind sign), 46 of 84
+  unmatched did, 40 of them on 2 December 2026 (measured with the size sign at 60). A cloud find is hidden in the app unless
+  "Show cloud" is ticked, and is not compelling unless ticked by hand. It is never removed.
+  One sign alone is not enough: a lone thing drifting with the wind could be a balloon.
 - **Six-copy track** (`heat.py`, `track6`): the two heat copies land past the red one, at 1.5
   and 2.1 times the blue-to-red distance, so each find is followed for about 2.1 s. On the
   eight matched aircraft they land within about 5 m of a straight track, and the bend reads
@@ -94,6 +130,12 @@ None of this removes a find. It adds labels.
   can be renamed, annotated or added by hand.
 - Raw scene pixels are NOT kept. The app scans without saving them. `--cache` on the command
   line still exists for a tuning session, but it is not the normal way to work.
+- **The exception is a pass ticked "Keep"** (the checkbox beside the day on the map, or
+  `spx keep --pass "2026-12-08 S2A"`). The mark is saved in `data/kept.json`, and the scan
+  pixels of every listed scene of that pass are saved in `data/cache` (about 120 MB a scene).
+  A later scan of a kept pass saves its pixels too. Unticking removes the mark only.
+- Nothing deletes stored pictures yet, on purpose: map squares in `data/tiles`, scan pixels in
+  `data/cache`. See the roadmap.
 - **Hand labels win.** Ticking or unticking "Compelling" on a find in the app is saved in
   `data/compelling/labels.json` (yes and no, with what the rules said at the time). A yes
   puts the find in the folder whatever the rules say; a no moves its folder to
@@ -103,7 +145,40 @@ None of this removes a find. It adds labels.
   drifting with the wind, and fast, curved, hot, cold, still or seen twice. The labels are
   expected to change as we go.
 
-## Land mode (`ground=True` in `detect.py`, areas listed in `LAND_AOIS`)
+## Search areas
+
+Built-in areas are the `AOIS` list in `spx/config.py`. Areas drawn in the app ("Draw a new
+search area", then drag a box on the map and name it) are saved in `data/areas.json` and
+added to `AOIS` when the program starts. A drawn area cannot take a built-in name. There is
+no way to remove one in the app yet; delete its entry from `data/areas.json` by hand.
+
+## Roadmap
+
+- **Delete stored pictures of empty scenes** (asked for 15 December 2026, not built yet, to
+  build trust first). The idea: remove map squares and scan pixels for scenes with no finds,
+  since they can always be fetched again from the cloud. It must never touch a pass ticked
+  "Keep", the crops around finds, or anything in `data/compelling`. Ask before building it.
+
+## Land mode (`ground=True` in `detect.py`)
+
+It is a toggle: "Search over land" in the app, `--land` / `--sea` on `spx scan`. `LAND_AOIS`
+only sets where the toggle starts for each area. A scene searched the other way from its
+area's usual setting is saved beside the usual result (`<scene>__<area>__land` or `__sea`),
+never over it. Do not change the sea settings (`DetectConfig`) while tuning land mode: the
+land settings are the `LAND_*` constants in `detect.py`.
+
+Tuning set (11 December 2026): 16 clear land scenes in Illinois, Georgia, New Mexico and
+Pennsylvania, 63 tracked aircraft. Scenes are in `data/cache` as `*__tune-*`, the lists in
+`data/land_tuning/`. With `LAND_Z = 4` and `LAND_PURITY = 0.6`: about 22 of 26 jets (250 kt or
+more) found, 7 of 37 light aircraft, 2 finds with nobody tracked there (both with a faintest
+copy near the threshold). At `LAND_Z = 5`: 20 jets, 4 light, none unexplained. Every find with
+purity 0.72 or more at `LAND_Z = 5` was a tracked aircraft; nothing untracked scored above 0.55.
+Slow aircraft whose copies overlap fail the purity check (N8578J, N7042A): that is the open gap.
+
+The spot at 39.6813, -105.1431 on the Red Rocks pass (once a candidate) was checked against
+five other passes: its bright blue-white spots are in the same pixels on 31 July 2026, so they
+are fixed to the ground. A small red-only patch beside it is on 5 August only, with no blue or
+green partner within 1 km. Pictures in `data/land_tuning/`.
 
 The sea search is untouched by it: five cached sea scenes give identical finds before and after.
 

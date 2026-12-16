@@ -8,8 +8,12 @@
     data/compelling/<when>_<where>__<reasons>/
         picture.png, details.json and copies of the find's crops
 
+    data/kept.json           the passes ticked "Keep" in the app
+    data/cache/<scene>__<area>.npz   the scan pixels of a kept pass
+
 A scene searched again on a later day gets a new entry under that day; the app shows the
-newest. Raw scene pixels are not kept: only these small crops are.
+newest. Raw scene pixels are not kept, only these small crops, unless the pass is ticked
+"Keep": then `spx keep` saves the pixels of every scene of that pass. Nothing deletes them.
 
 Scans made before this layout existed sit in data/detections and data/finds; they are read
 from there until `spx organise` moves them under their day.
@@ -29,6 +33,32 @@ RUNS = DATA / "runs"
 COMPELLING = DATA / "compelling"
 OLD_RESULTS = DATA / "detections"
 OLD_FINDS = DATA / "finds"
+
+
+KEPT = DATA / "kept.json"
+
+
+def pass_key(datetime_: str, scene_id: str) -> str:
+    """One overpass: the date and which satellite. Two satellites can pass minutes apart."""
+    return f"{datetime_[:10]} {scene_id.split('_')[0]}"
+
+
+def load_kept() -> dict[str, dict]:
+    """The passes marked to keep, as {"2026-12-08 S2A": {"since": day}}."""
+    return _read(KEPT) or {}
+
+
+def set_kept(key: str, keep: bool) -> None:
+    """Mark or unmark a pass. Unmarking deletes nothing: saved pixels stay on disk."""
+    kept = load_kept()
+    if keep:
+        kept.setdefault(key, {"since": today()})
+    else:
+        kept.pop(key, None)
+    KEPT.parent.mkdir(parents=True, exist_ok=True)
+    tmp = KEPT.with_suffix(".tmp")
+    tmp.write_text(json.dumps(kept, indent=1, sort_keys=True))
+    os.replace(tmp, KEPT)
 
 
 def today() -> str:

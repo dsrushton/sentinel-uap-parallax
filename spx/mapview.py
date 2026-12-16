@@ -2,25 +2,39 @@
 
 Drag to move, wheel to zoom. Arrow keys jump most of a screen in that direction, so you can
 walk across the sea one screen at a time. + and - zoom. , and . step to the pass before
-and after. Home goes back to the search area. F cycles what is shown in the selected find's
-frame: the rebuilt object, the picture as captured, or nothing. B hides the imagery.
+and after. Home goes back to the search area. F, or a click inside the selected find's frame,
+switches what the frame shows: the rebuilt object or the picture as captured. B hides the
+imagery.
+
+"Draw a new search area", on the left, turns the next drag into a box: let go, give it a name,
+and it is saved as an area to search.
+
+"Keep", beside the day, marks an important pass: its full scan pictures are then saved.
+
+The year, month and day boxes at the top left pick the pass to show. They list only the days
+that have scenes. What was searched on that pass is outlined: green where the search ran,
+dashed orange where it was skipped for cloud. A picture with no outline was listed but not
+searched.
 """
 
 from __future__ import annotations
 
+import calendar
+import datetime as dt
 import math
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 
 import numpy as np
 from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, Qt, QThreadPool, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen
-from PySide6.QtWidgets import QWidget
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPolygonF
+from PySide6.QtWidgets import QCheckBox, QComboBox, QWidget
 
 from . import tiles
 from .config import AOIS
 
 BG, PANEL, LINE = "#0f1011", "#1c1d20", "#34363c"
 FG, DIM, MUTE, HOT, ACC = "#ecebe7", "#a3a39b", "#74756f", "#d95926", "#3987e5"
+DONE = "#4fb477"  # outline of a searched tile
 
 # Places for bearings. name, lat, lon, smallest zoom at which the label is drawn.
 PLACES = [
@@ -75,6 +89,10 @@ class _Job(QRunnable):
 class MapView(QWidget):
     findClicked = Signal(str, int)  # scene key, find number
     dateStep = Signal(int)  # -1 or +1
+    datePicked = Signal(str)  # a pass, as "2026-12-12 S2C"
+    keepToggled = Signal(str, bool)  # a pass, and whether to keep its scan pictures
+    areaDrawn = Signal(object)  # (west, south, east, north) of a box dragged on the map
+    drawingChanged = Signal(bool)
     moved = Signal()
 
     MIN_Z, MAX_Z = 6, 17
@@ -88,13 +106,37 @@ class MapView(QWidget):
         self.cx, self.cy = tiles.world_px(-75.6, 36.83, self.z)
         self.date: str | None = None
         self.scenes: list[dict] = []
+        self.keys: list[str] = []  # every pass there is, oldest first
+        self.regions: list[dict] = []  # dicts with corners [(lat, lon) x4] and skipped
+        self.caption2 = ""
+        self.pick: dict[str, QComboBox] = {}
+        x = 22
+        for name, width in (("year", 76), ("month", 118), ("day", 104)):
+            c = self.pick[name] = QComboBox(self)
+            c.setGeometry(x, 20, width, 26)
+            c.setFocusPolicy(Qt.NoFocus)  # the arrow keys stay with the map
+            c.setMaxVisibleItems(31)
+            c.activated.connect(lambda _=0, name=name: self._picked(name))
+            c.hide()
+            x += width + 6
+        self.kept: set[str] = set()
+        self.keep = QCheckBox("Keep", self)
+        self.keep.setGeometry(x + 6, 20, 90, 26)
+        self.keep.setFocusPolicy(Qt.NoFocus)
+        self.keep.setToolTip("Tick for an important day: the full scan pictures of this pass are\n"
+                             "downloaded and kept on this computer (about 120 MB a scene).\n"
+                             "Unticking removes the mark only. Nothing is deleted.")
+        self.keep.clicked.connect(lambda on: self.date and self.keepToggled.emit(self.date, on))
+        self.keep.hide()
         self.finds: list[dict] = []  # dicts with key, n, lat, lon, selected
         self.frame: dict | None = None  # corners [(lat, lon) x4 as NW, NE, SE, SW], images
-        self.frame_mode = 0  # 0 rebuilt, 1 as captured, 2 none
+        self.frame_mode = 0  # 0 rebuilt, 1 as captured
         self.show_imagery = True
         self.caption = ""
         self.cursor_ll: tuple[float, float] | None = None
         self._drag = None
+        self.drawing = False  # the next drag draws a new search area instead of moving the map
+        self._box: tuple[QPointF, QPointF] | None = None
         self._cache: OrderedDict = OrderedDict()
         self._pending: set = set()
         self._bus = _Bus()
@@ -107,10 +149,80 @@ class MapView(QWidget):
     # ---- state
 
     def set_date(self, date: str | None, scenes: list[dict], caption: str = ""):
+        if date == self.date and scenes != self.scenes:  # more scenes listed for this pass
+            for k in [k for k in self._cache if k[0] == "s2" and k[1] == date]:
+                del self._cache[k]
         self.date, self.scenes, self.caption = date, scenes, caption
+        self._fill()
         self._s2pool.clear()
         self._pending = {k for k in self._pending if k[0] != "s2"}
         self.update()
+
+    def set_dates(self, keys: list[str]):
+        self.keys = sorted(keys)
+        self._fill()
+
+    def set_drawing(self, on: bool):
+        if on == self.drawing:
+            return
+        self.drawing, self._box = on, None
+        self.setCursor(Qt.CrossCursor if on else Qt.ArrowCursor)
+        self.drawingChanged.emit(on)
+        self.update()
+
+    def _box_ll(self):
+        """The box being dragged, as west, south, east, north."""
+        (lat0, lon0), (lat1, lon1) = self._ll(self._box[0]), self._ll(self._box[1])
+        return min(lon0, lon1), min(lat0, lat1), max(lon0, lon1), max(lat0, lat1)
+
+    def set_kept(self, kept):
+        self.kept = set(kept)
+        self.keep.setChecked(self.date in self.kept)
+
+    def set_regions(self, regions: list[dict], caption2: str = ""):
+        self.regions, self.caption2 = regions, caption2
+        self.update()
+
+    def _fill(self):
+        """Set the three boxes to the pass on show, listing only what has scenes."""
+        d = self.date
+        for c in self.pick.values():
+            c.blockSignals(True)
+            c.clear()
+        if d in self.keys:
+            for y in sorted({k[:4] for k in self.keys}):
+                self.pick["year"].addItem(y, y)
+            for m in sorted({k[5:7] for k in self.keys if k[:4] == d[:4]}):
+                self.pick["month"].addItem(calendar.month_name[int(m)], m)
+            days = [k for k in self.keys if k[:7] == d[:7]]
+            per_day = Counter(k[:10] for k in days)
+            for k in days:  # two satellites can pass on one day: then say which
+                sat = f"  ·  {k[11:]}" if per_day[k[:10]] > 1 else ""
+                self.pick["day"].addItem(f"{int(k[8:10])}{sat}", k)
+            for name, value in (("year", d[:4]), ("month", d[5:7]), ("day", d)):
+                self.pick[name].setCurrentIndex(self.pick[name].findData(value))
+        for c in self.pick.values():
+            c.blockSignals(False)
+            c.setVisible(c.count() > 0)
+        self.keep.setVisible(d in self.keys)
+        self.keep.setChecked(d in self.kept)
+
+    def _picked(self, level: str):
+        """A box was changed by hand. A new year or month lands on the nearest day it has."""
+        cur = self.date
+        if level == "day" or not cur:
+            key = self.pick["day"].currentData()
+        else:
+            y = int(self.pick["year"].currentData())
+            m = int(self.pick["month"].currentData()) if level == "month" else int(cur[5:7])
+            want = dt.date(y, m, min(int(cur[8:10]), 28))
+            pool = [k for k in self.keys if int(k[:4]) == y and (level == "year" or int(k[5:7]) == m)]
+            key = min(pool, key=lambda k: abs((dt.date.fromisoformat(k[:10]) - want).days), default=None)
+        self.setFocus()
+        if key and key != cur:
+            self.datePicked.emit(key)
+        else:
+            self._fill()
 
     def set_finds(self, finds: list[dict]):
         self.finds = finds
@@ -220,10 +332,12 @@ class MapView(QWidget):
                     p.drawImage(dst, par[0], par[1])
         p.setRenderHint(QPainter.Antialiasing)
         self._paint_areas(p)
+        self._paint_regions(p)
         self._paint_frame(p)
         self._paint_finds(p)
         self._paint_places(p)
         self._paint_furniture(p)
+        self._paint_drawing(p)
 
     def _paint_areas(self, p):
         p.setBrush(Qt.NoBrush)
@@ -235,6 +349,39 @@ class MapView(QWidget):
             p.setFont(QFont(self.font().family(), 8))
             p.drawText(a + QPointF(5, 13), f"search area {name}")
 
+    def _paint_regions(self, p):
+        """What was searched on this pass: each tile's part of the search area."""
+        p.setFont(QFont(self.font().family(), 8))
+        for r in sorted(self.regions, key=lambda r: not r["skipped"]):  # searched on top
+            pts = [self._screen(lat, lon) for lat, lon in r["corners"]]
+            colour = QColor(HOT if r["skipped"] else DONE)
+            p.setPen(QPen(colour, 1.5, Qt.DashLine if r["skipped"] else Qt.SolidLine))
+            fill = QColor(colour)
+            fill.setAlpha(26 if r["skipped"] else 0)
+            p.setBrush(fill)
+            p.drawPolygon(QPolygonF(pts))
+            if r["skipped"] and abs(pts[1].x() - pts[0].x()) > 150:
+                self._text(p, pts[3] + QPointF(6, -6), f"too cloudy ({r['cloud']:.0%}), not searched", HOT)
+
+    def _paint_drawing(self, p):
+        if not self.drawing:
+            return
+        p.setFont(QFont(self.font().family(), 10, QFont.DemiBold))
+        hint = "Drag a box over the area to search. Esc to cancel."
+        if self._box:
+            w, s, e, n = self._box_ll()
+            km_h = (n - s) * 111.0
+            km_w = (e - w) * 111.0 * math.cos(math.radians((n + s) / 2))
+            rect = QRectF(self._box[0], self._box[1]).normalized()
+            fill = QColor(ACC)
+            fill.setAlpha(40)
+            p.setBrush(fill)
+            p.setPen(QPen(QColor(ACC), 2, Qt.DashLine))
+            p.drawRect(rect)
+            hint = f"{km_w:.0f} km wide, {km_h:.0f} km tall. Let go to name it."
+            self._text(p, rect.topLeft() + QPointF(6, 18), f"{km_w:.0f} × {km_h:.0f} km")
+        self._text(p, QPointF(20, 116), hint, ACC)
+
     def _paint_frame(self, p):
         f = self.frame
         if not f:
@@ -243,16 +390,16 @@ class MapView(QWidget):
         rect = QRectF(nw, se)
         if rect.width() < 14:
             return
-        img = (f["rebuilt"], f["captured"], None)[self.frame_mode]
+        img = (f["rebuilt"], f["captured"])[self.frame_mode]
         if img is not None and rect.width() >= 40:
             p.setRenderHint(QPainter.SmoothPixmapTransform, False)
             p.drawImage(rect, img)
         p.setPen(QPen(QColor(HOT), 2))
         p.setBrush(Qt.NoBrush)
         p.drawRect(rect)
-        label = ("rebuilt", "as captured", "frame only")[self.frame_mode]
+        label = ("rebuilt", "as captured")[self.frame_mode]
         p.setFont(QFont(self.font().family(), 9))
-        self._text(p, rect.bottomLeft() + QPointF(0, 16), f"{label} · {f.get('metres', 800)} m · F to switch", HOT)
+        self._text(p, rect.bottomLeft() + QPointF(0, 16), f"{label} · {f.get('metres', 800)} m · click or F to switch", HOT)
 
     def _paint_finds(self, p):
         framed = self.frame and QRectF(self._screen(*self.frame["nw"]),
@@ -287,16 +434,18 @@ class MapView(QWidget):
     def _paint_furniture(self, p):
         w, h = self.width(), self.height()
         # date box, as on the CADORS map
-        box = QRectF(12, 12, 440, 58)
+        box = QRectF(12, 12, 470, 82)
         p.setPen(QPen(QColor(LINE), 1))
         p.setBrush(QColor(20, 21, 23, 215))
         p.drawRoundedRect(box, 8, 8)
-        p.setPen(QColor(FG))
-        p.setFont(QFont(self.font().family(), 15, QFont.DemiBold))
-        p.drawText(box.adjusted(12, 6, 0, 0), Qt.AlignLeft | Qt.AlignTop, self.date or "No scenes yet")
+        if not self.pick["day"].count():  # otherwise the three boxes say the date
+            p.setPen(QColor(FG))
+            p.setFont(QFont(self.font().family(), 15, QFont.DemiBold))
+            p.drawText(box.adjusted(12, 6, 0, 0), Qt.AlignLeft | Qt.AlignTop, "No scenes yet")
         p.setPen(QColor(DIM))
         p.setFont(QFont(self.font().family(), 9))
-        p.drawText(box.adjusted(12, 0, -8, -8), Qt.AlignLeft | Qt.AlignBottom, self.caption)
+        p.drawText(box.adjusted(12, 0, -8, -26), Qt.AlignLeft | Qt.AlignBottom, self.caption)
+        p.drawText(box.adjusted(12, 0, -8, -8), Qt.AlignLeft | Qt.AlignBottom, self.caption2)
         # where the middle of the view is
         lat, lon = self._ll(QPointF(w / 2, h / 2))
         m_px = 156543.03 * math.cos(math.radians(lat)) / 2 ** self.z
@@ -326,11 +475,16 @@ class MapView(QWidget):
 
     def mousePressEvent(self, e):
         self.setFocus()
+        if self.drawing:
+            self._box = (e.position(), e.position())
+            return self.update()
         self._drag = (e.position(), self.cx, self.cy, False)
 
     def mouseMoveEvent(self, e):
         self.cursor_ll = self._ll(e.position())
-        if self._drag:
+        if self._box:
+            self._box = (self._box[0], e.position())
+        elif self._drag:
             p0, cx, cy, _ = self._drag
             d = e.position() - p0
             if abs(d.x()) + abs(d.y()) > 3:
@@ -339,18 +493,34 @@ class MapView(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, e):
+        if self._box:
+            d = self._box[1] - self._box[0]
+            bbox = self._box_ll() if min(abs(d.x()), abs(d.y())) >= 12 else None
+            self.set_drawing(False)  # a stray click draws nothing: press the button again
+            if bbox:
+                self.areaDrawn.emit(bbox)
+            return
         drag, self._drag = self._drag, None
         if drag and drag[3]:
             self.moved.emit()
             return
         best = None
+        inside = False  # a click in the selected find's frame switches what it shows
+        if self.frame:
+            rect = QRectF(self._screen(*self.frame["nw"]), self._screen(*self.frame["se"]))
+            inside = rect.width() >= 40 and rect.contains(e.position())
         for f in self.finds:
+            if inside and f["selected"]:
+                continue
             c = self._screen(f["lat"], f["lon"])
             d = math.hypot(c.x() - e.position().x(), c.y() - e.position().y())
             if d < 16 and (best is None or d < best[0]):
                 best = (d, f)
         if best:
             self.findClicked.emit(best[1]["key"], best[1]["n"])
+        elif inside:
+            self.frame_mode = (self.frame_mode + 1) % 2
+            self.update()
 
     def mouseDoubleClickEvent(self, e):
         self._zoom(1, e.position())
@@ -362,6 +532,8 @@ class MapView(QWidget):
     def keyPressEvent(self, e):
         k = e.key()
         step_x, step_y = self.width() * 0.8, self.height() * 0.8
+        if k == Qt.Key_Escape and self.drawing:
+            return self.set_drawing(False)
         if k == Qt.Key_Left:
             self.cx -= step_x
         elif k == Qt.Key_Right:
@@ -381,7 +553,7 @@ class MapView(QWidget):
         elif k == Qt.Key_Home:
             return self.fit(next(iter(AOIS.values())))
         elif k == Qt.Key_F:
-            self.frame_mode = (self.frame_mode + 1) % 3
+            self.frame_mode = (self.frame_mode + 1) % 2
         elif k == Qt.Key_B:
             self.show_imagery = not self.show_imagery
         else:

@@ -22,6 +22,20 @@ AOIS = {
     "vb-core": (-75.90, 36.60, -75.30, 37.05),
     # Roughly the W-72 warning area, where the 2014-15 Navy sightings happened. Approximate.
     "w72": (-75.75, 36.20, -74.60, 37.30),
+    # The next swath up the coast from W-72: the water off the Delmarva peninsula and New
+    # Jersey, out about 150 km (roughly the W-386 and W-107 warning areas). About four
+    # times the area of the W-72 box. The land in it is masked out by the sea search.
+    "coast-ne": (-75.30, 37.30, -73.00, 39.70),
+    # The swath after that: the water south of Long Island and southern New England, from
+    # New York harbour to Cape Cod (roughly the W-105 and W-106 warning areas).
+    "coast-li": (-73.90, 39.70, -69.80, 41.50),
+    # And the next: the Gulf of Maine off Boston, from Cape Cod Bay up to southern Maine and
+    # out about 200 km.
+    "coast-bos": (-71.10, 41.50, -68.50, 43.30),
+    # A square about 300 km on a side, south of the coast-ne box and sharing its southern
+    # edge: the W-72 box, the water off Kitty Hawk and Cape Hatteras, and out about 300 km
+    # from the Outer Banks. It overlaps w72 and part of vb-core.
+    "coast-obx": (-75.80, 34.60, -72.45, 37.30),
     # Red Rocks Amphitheater, Morrison CO, and the Denver foothills around it (NUFORC 202722,
     # 5 Aug 2026). All land.
     "red-rocks": (-105.65, 39.25, -104.85, 40.00),
@@ -30,6 +44,42 @@ AOIS = {
 # tuned on water, so over land it sees high, fast aircraft and is unproven on low, slow ones.
 LAND_AOIS = {"red-rocks"}
 DEFAULT_AOI = "vb-core"
+
+# Areas drawn on the map in the app. They are kept with the data, not in this file, and are
+# added to AOIS when the program starts. A drawn area cannot replace a built-in one.
+USER_AOIS = DATA / "areas.json"
+
+
+def area_name(text: str) -> str:
+    """A name safe to use in folder names: lower case letters, digits and hyphens."""
+    import re
+    return re.sub(r"[^a-z0-9]+", "-", text.strip().lower()).strip("-")
+
+
+def _user_areas() -> dict:
+    try:
+        return {k: tuple(v) for k, v in json.loads(USER_AOIS.read_text()).items()}
+    except (OSError, ValueError):
+        return {}
+
+
+def add_area(name: str, bbox) -> str:
+    """Save a drawn area (west, south, east, north) and make it usable at once. Returns the
+    name it was saved under. Raises ValueError for a name that is empty or already taken."""
+    name = area_name(name)
+    if not name:
+        raise ValueError("The name needs at least one letter or number.")
+    if name in AOIS:
+        raise ValueError(f"There is already an area called {name}.")
+    areas = _user_areas()
+    areas[name] = tuple(round(float(v), 3) for v in bbox)
+    USER_AOIS.parent.mkdir(parents=True, exist_ok=True)
+    USER_AOIS.write_text(json.dumps(areas, indent=1, sort_keys=True))
+    AOIS[name] = areas[name]
+    return name
+
+
+AOIS.update({k: v for k, v in _user_areas().items() if k not in AOIS})
 
 # The four 10 m bands, by Earth Search asset key.
 BANDS = ("blue", "green", "red", "nir")
@@ -50,7 +100,8 @@ class DetectConfig:
     z_thr: float = 8.0  # blob threshold, in units of the local noise
     z_thr_3band: float = 12.0  # every copy must reach this when one band is missing
     min_overlay: float = 0.5  # how well the copies must match once laid on top of each other
-    max_window_cloud: float = 0.10  # skip a scene when more of the window than this is cloud
+    max_window_cloud: float = 0.20  # skip a scene when more of the window than this is cloud
+    #                                (0.10 until 15 December 2026)
     max_blob_area: int = 2500  # px (500 m square); bigger is cloud or glint
     max_blobs_per_band: int = 20000  # above this the threshold is raised for that band
     group_radius: float = 40.0  # px; ~250 m/s for 1 s plus parallax, with margin

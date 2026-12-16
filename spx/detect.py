@@ -345,11 +345,11 @@ def remove_ground(zs: dict[str, np.ndarray], mask: np.ndarray, tile: int) -> dic
 
 
 # Land mode. Kept out of DetectConfig so the sea search's settings fingerprint does not change.
-LAND_Z = 5.0  # blob threshold once the ground has been removed (the sea search uses z_thr)
+LAND_Z = 4.0  # blob threshold once the ground has been removed (the sea search uses z_thr)
 LAND_RADIUS = 60.0  # px between the blue and red copies
 LAND_TOL = 1.2  # px; how close the green copy must sit to its place on the blue-red line
 LAND_RESID = 1.0  # px; the three colours must fit a straight, evenly timed track this well
-LAND_PURITY = 0.5  # each copy must be at least this much brighter in its own colour
+LAND_PURITY = 0.6  # each copy must be at least this much brighter in its own colour
 
 
 def purity(bands: dict[str, np.ndarray], f: Find) -> float:

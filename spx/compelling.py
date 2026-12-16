@@ -54,6 +54,8 @@ def reasons(f: dict) -> dict[str, str]:
     air = f.get("aircraft") or {}
     if air.get("match") or "error" in air or not air:
         return {}  # explained by a flight, or the flight check has not been done
+    if f.get("cloud"):
+        return {}  # two or more signs of cloud (annotate.mark_clouds)
     wind = f.get("wind") or {}
     if wind.get("drifting"):
         return {}  # cloud scrap, contrail piece or balloon
@@ -230,8 +232,9 @@ def sync(results: list[dict] | None = None, root: Path | None = None) -> list[st
     written or refreshed; ones you unticked are moved to _unselected; none are deleted."""
     root = root or store.COMPELLING
     results = results if results is not None else store.load_results()
-    from .annotate import link_passes
+    from .annotate import link_passes, mark_clouds
     link_passes(results)
+    mark_clouds(results)
     labels = load_labels()
     done, seen = [], set()
     for res in sorted(results, key=lambda r: r["datetime"]):

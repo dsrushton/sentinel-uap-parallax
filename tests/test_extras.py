@@ -91,3 +91,26 @@ def test_a_ship_is_not_compelling():
             "track6": {"curved": True, "worst_heat_off_m": 47, "bend_m_s2": 51}}
     assert reasons(ship) == {}
     assert "curved" in reasons({**ship, "overlay_before": 0.3})
+
+
+def test_two_signs_make_a_cloud_and_a_matched_aircraft_never_is_one():
+    from spx.annotate import mark_clouds
+    from spx.compelling import reasons
+
+    def find(lat, lon, speed=62.0, heading=40.0, **more):
+        return {"lat": lat, "lon": lon, "speed": speed, "heading": heading, "aircraft": {"match": None},
+                "blobs": {"blue": {"area": 12, "peak": 30.0}}, **more}
+    field = [find(37.28 + 0.02 * i, -74.0 + 0.03 * i, wind={"drifting": True}) for i in range(5)]
+    lone_drifter = find(36.0, -75.0, wind={"drifting": True})  # a balloon would look like this
+    jet = find(37.30, -73.95, speed=250.0, heading=310.0)
+    big = find(35.5, -74.5, overlay_before=0.7, blobs={"blue": {"area": 160, "peak": 30.0}})
+    airliner = find(37.29, -73.98, wind={"drifting": True}, overlay_before=0.9,
+                    aircraft={"match": {"callsign": "TEST1"}})
+    res = {"datetime": "2026-12-02T15:52:00Z", "scene": "S2C_T18SWG_20261202T154752_L2A",
+           "finds": [*field, lone_drifter, jet, big, airliner]}
+    mark_clouds([res])
+    assert all(f.get("cloud") for f in field) and big.get("cloud")
+    assert not any(f.get("cloud") for f in (lone_drifter, jet, airliner))
+    assert len(field[0]["cloud"]["signs"]) == 2
+    assert reasons({**field[0], "track6": {"curved": True, "worst_heat_off_m": 47, "bend_m_s2": 51},
+                    "wind": {"drifting": False}}) == {}

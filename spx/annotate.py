@@ -38,12 +38,12 @@ def annotate(result: dict, scene: dict) -> dict[str, str]:
 def annotate_all() -> list[str]:
     from . import store
     from .search import load as load_scenes
-    scenes = {f"{s['id']}__{s['aoi']}": s for s in load_scenes().values()}
+    scenes = {(s["id"], s["aoi"]): s for s in load_scenes().values()}
     lines = []
     for res in store.load_results():
-        if not res["finds"] or res["key"] not in scenes:
+        if not res["finds"] or (res["scene"], res["aoi"]) not in scenes:
             continue
-        failed = annotate(res, scenes[res["key"]])
+        failed = annotate(res, scenes[(res["scene"], res["aoi"])])
         store.write_result(res)
         for f in res["finds"]:
             m = (f.get("aircraft") or {}).get("match") or {}
@@ -82,3 +82,53 @@ def link_passes(results: list[dict]) -> None:
                         f["other_pass"] = {"satellite": o["scene"].split("_")[0],
                                            "minutes": round(dt / 60, 1), "km_off": round(d, 1),
                                            "key": o["key"], "n": g["n"]}
+
+
+# Signs that a find is a scrap of cloud and not an object. Two or more are needed. Measured on
+# 15 December 2026 over 186 finds: none of the 102 with a flight match showed two signs
+# (seven showed one), and 44 of the 84 without a match did, 38 of them on 2 December 2026.
+CLOUD_SIGNS = 2
+GROUP, GROUP_KM, GROUP_M_S = 3, 60.0, 12.0  # this many others nearby moving the same way
+BROAD = 0.3  # the bands already overlap this well as captured: a wide shape barely shifted
+LARGE = 100  # pixels in its biggest copy; the largest matched aircraft is 38
+
+
+def mark_clouds(results: list[dict]) -> None:
+    """Label finds that look like cloud, in place: f["cloud"] = {"signs": [...]}. A label
+    only. Nothing is removed, and a find with a flight match is never labelled."""
+    from .store import pass_key
+    passes: dict[str, list[dict]] = {}
+    for r in results:
+        passes.setdefault(pass_key(r["datetime"], r["scene"]), []).extend(r["finds"])
+
+    def velocity(f):
+        a = math.radians(f["heading"])
+        return f["speed"] * math.sin(a), f["speed"] * math.cos(a)
+
+    for finds in passes.values():
+        for f in finds:
+            f.pop("cloud", None)
+            if (f.get("aircraft") or {}).get("match"):
+                continue
+            signs = []
+            if (f.get("wind") or {}).get("drifting"):
+                signs.append("moves with the wind")
+            ve, vn = velocity(f)
+            near = []  # others in the group, each place counted once (areas overlap)
+            for g in finds:
+                km = math.hypot((g["lat"] - f["lat"]) * 111.0,
+                                (g["lon"] - f["lon"]) * 111.0 * math.cos(math.radians(f["lat"])))
+                ge, gn = velocity(g)
+                if (0.5 < km <= GROUP_KM and math.hypot(ge - ve, gn - vn) <= GROUP_M_S
+                        and not any(abs(g["lat"] - a) < 0.005 and abs(g["lon"] - b) < 0.005
+                                    for a, b in near)):
+                    near.append((g["lat"], g["lon"]))
+            if len(near) >= GROUP:
+                signs.append(f"{len(near)} others nearby move the same way")
+            if (f.get("overlay_before") or 0.0) >= BROAD:
+                signs.append("a wide shape, barely shifted between colours")
+            size = max(b["area"] for b in f["blobs"].values())
+            if size >= LARGE:
+                signs.append(f"{size} pixels, larger than any aircraft seen")
+            if len(signs) >= CLOUD_SIGNS:
+                f["cloud"] = {"signs": signs}
