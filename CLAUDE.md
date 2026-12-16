@@ -125,6 +125,11 @@ None of this removes a find. It adds labels.
   unmatched did, 40 of them on 2 December 2026 (measured with the size sign at 60). A cloud find is hidden in the app unless
   "Show cloud" is ticked, and is not compelling unless ticked by hand. It is never removed.
   One sign alone is not enough: a lone thing drifting with the wind could be a balloon.
+- **Cloud by hand.** The "Cloud" tick box beside "Compelling" on a find saves your answer in
+  `data/compelling/cloud_labels.json` (yes and no, with the signs the rule showed at the
+  time). It wins over the rule either way, including on a find with a flight match, and like
+  the compelling labels it is tied to a place in a pass and is never discarded. These labels
+  are what the rule's cut-offs should be checked against.
 - **Six-copy track** (`heat.py`, `track6`): the two heat copies land past the red one, at 1.5
   and 2.1 times the blue-to-red distance, so each find is followed for about 2.1 s. On the
   eight matched aircraft they land within about 5 m of a straight track, and the bend reads

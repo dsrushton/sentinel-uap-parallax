@@ -21,7 +21,7 @@ from pyproj import Transformer
 from . import render, search
 from . import config
 from .config import AOIS, BANDS, BAND_NAMES, DEFAULT_AOI, LAND_AOIS, ROOT
-from .annotate import link_passes, mark_clouds
+from .annotate import link_passes, mark_clouds, set_cloud_label
 from .mapview import MapView, from_home
 from . import compelling, store
 from .scan import cache_file, load_results
@@ -415,11 +415,20 @@ class Window(QMainWindow):
         self.star = QCheckBox("Compelling")
         self.star.setToolTip("Tick to put this find in the compelling folder, untick to take it out.")
         self.star.clicked.connect(self.mark)
+        self.cloud_box = QCheckBox("Cloud")
+        self.cloud_box.setToolTip("Tick if this is cloud, untick if it is not. Your answer wins over\n"
+                                  "the rule and is saved. Cloud is hidden unless Show cloud is ticked.")
+        self.cloud_box.clicked.connect(self.mark_cloud)
         self.star_note = QLabel()
         self.star_note.setStyleSheet(f"color:{MUTE};font-size:11.5px")
         self.star_note.setWordWrap(True)
         cv.addWidget(self.title)
-        cv.addWidget(self.star)
+        ticks = QHBoxLayout()
+        ticks.setSpacing(18)
+        ticks.addWidget(self.star)
+        ticks.addWidget(self.cloud_box)
+        ticks.addStretch(1)
+        cv.addLayout(ticks)
         cv.addWidget(self.star_note)
         cv.addWidget(self.facts)
         cv.addStretch(1)
@@ -631,7 +640,7 @@ class Window(QMainWindow):
         if f.get("curved") or (f.get("track6") or {}).get("curved"):
             t["curved"] = "curved track"
         if f.get("cloud"):
-            t["cloud"] = "cloud, most likely"
+            t["cloud"] = "cloud, marked by you" if f["cloud"].get("by_hand") else "cloud, most likely"
         elif (f.get("wind") or {}).get("drifting"):
             t["still"] = "drifts with the wind"
         elif f.get("hover") and not matched:
@@ -770,6 +779,8 @@ class Window(QMainWindow):
             self.title.setText("No finds to show")
             self.star.setEnabled(False)
             self.star.setChecked(False)
+            self.cloud_box.setEnabled(False)
+            self.cloud_box.setChecked(False)
             self.star_note.setText("")
             self.facts.setText("")
             self.map.set_frame(None)
@@ -813,6 +824,8 @@ class Window(QMainWindow):
         why = f.get("_why") or {}
         self.star.setEnabled(True)
         self.star.setChecked(bool(why))
+        self.cloud_box.setEnabled(True)
+        self.cloud_box.setChecked(bool(f.get("cloud")))
         auto = compelling.reasons(f)
         self.star_note.setText(
             ("; ".join(f"{k}: {v}" for k, v in why.items()) if why else "")
@@ -847,7 +860,11 @@ class Window(QMainWindow):
         elif wind:
             rows.append(("Wind", f"not drifting: closest fit is off by {wind['mismatch_m_s']:.0f} m/s"))
         if f.get("cloud"):
-            rows.append(("Cloud", "<b>most likely cloud</b><br>" + "<br>".join(f["cloud"]["signs"])))
+            rows.append(("Cloud", ("<b>cloud</b><br>" if f["cloud"].get("by_hand") else "<b>most likely cloud</b><br>")
+                         + "<br>".join(f["cloud"]["signs"])))
+        elif f.get("_cloud_mark") is False:
+            rows.append(("Cloud", "not cloud, marked by you"
+                         + ("<br>the rule said: " + "; ".join(f["_cloud_rule"]) if f.get("_cloud_rule") else "")))
         if hover and not m:
             rows.append(("Along track", f"copies offset straight along the satellite's track."
                                         f"<br>Standing still at {hover['height_ft']:,.0f} ft, or flying"
@@ -930,6 +947,33 @@ class Window(QMainWindow):
         self._zoom_on_pick = False
         self.show_find(row)
         self._zoom_on_pick = True
+
+    def mark_cloud(self, ticked: bool):
+        """You ticked or unticked Cloud: save the label, which wins over the rule."""
+        row = self.list.currentRow()
+        if not 0 <= row < len(self.rows):
+            return
+        r, f = self.rows[row]
+        # a label that only repeats what the rule says is not kept as an override
+        auto = bool(f.get("_cloud_rule"))
+        set_cloud_label(r, f, None if ticked == auto and f.get("_cloud_mark") is not None else ticked)
+        mark_clouds(self.results)
+        f["_why"] = compelling.effective(r, f)  # cloud is not compelling unless you ticked that too
+        if f["_why"]:
+            compelling.write_folder(r, f, f["_why"])
+        else:
+            compelling.unselect(r, f)
+        if self.shown(f):
+            self.list.item(row).setText(self.item_text(r, f))
+            self._zoom_on_pick = False
+            self.show_find(row)
+            self._zoom_on_pick = True
+        else:  # now hidden as cloud: move on to the next find in the list
+            self._zoom_on_pick = False
+            self.refill()
+            if self.rows:
+                self.list.setCurrentRow(min(row, len(self.rows) - 1))
+            self._zoom_on_pick = True
 
     def redraw_captured(self):
         if getattr(self, "_crops", None) is not None:

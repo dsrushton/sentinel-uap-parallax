@@ -93,10 +93,51 @@ BROAD = 0.3  # the bands already overlap this well as captured: a wide shape bar
 LARGE = 100  # pixels in its biggest copy; the largest matched aircraft is 38
 
 
-def mark_clouds(results: list[dict]) -> None:
+def cloud_labels_file():
+    from . import store
+    return store.COMPELLING / "cloud_labels.json"
+
+
+def load_cloud_labels() -> list[dict]:
+    try:
+        return json.loads(cloud_labels_file().read_text())
+    except (OSError, ValueError):
+        return []
+
+
+def cloud_label_for(res: dict, f: dict, labels: list[dict] | None = None) -> bool | None:
+    """True or False if you have marked this find as cloud or not cloud by hand, else None."""
+    from .compelling import _same
+    for lab in (load_cloud_labels() if labels is None else labels):
+        if _same(lab, res, f):
+            return bool(lab["cloud"])
+    return None
+
+
+def set_cloud_label(res: dict, f: dict, value: bool | None) -> None:
+    """Record a hand label for cloud (None removes it), with what the rule said at the time.
+    Like the compelling labels, these are tied to a place in a pass and are never discarded:
+    they are what the rule's cut-offs will be checked against."""
+    from .compelling import _same
+    labels = [lab for lab in load_cloud_labels() if not _same(lab, res, f)]
+    if value is not None:
+        labels.append({"scene": res["scene"], "datetime": res["datetime"], "lat": f["lat"],
+                       "lon": f["lon"], "cloud": bool(value), "rule_said": f.get("_cloud_rule") or [],
+                       "speed": f["speed"], "marked": datetime.now().isoformat(timespec="seconds")})
+    cloud_labels_file().parent.mkdir(parents=True, exist_ok=True)
+    cloud_labels_file().write_text(json.dumps(labels, indent=1))
+
+
+def mark_clouds(results: list[dict], labels: list[dict] | None = None) -> None:
     """Label finds that look like cloud, in place: f["cloud"] = {"signs": [...]}. A label
-    only. Nothing is removed, and a find with a flight match is never labelled."""
+    only. Nothing is removed. The rule never labels a find with a flight match. A label you
+    gave by hand wins over the rule either way; `_cloud_rule` keeps what the rule said and
+    `_cloud_mark` your label."""
     from .store import pass_key
+    labels = load_cloud_labels() if labels is None else labels
+    for r in results:
+        for f in r["finds"]:
+            f["_cloud_mark"] = cloud_label_for(r, f, labels)
     passes: dict[str, list[dict]] = {}
     for r in results:
         passes.setdefault(pass_key(r["datetime"], r["scene"]), []).extend(r["finds"])
@@ -108,6 +149,9 @@ def mark_clouds(results: list[dict]) -> None:
     for finds in passes.values():
         for f in finds:
             f.pop("cloud", None)
+            f["_cloud_rule"] = []
+            if f.get("_cloud_mark"):
+                f["cloud"] = {"signs": ["marked as cloud by you"], "by_hand": True}
             if (f.get("aircraft") or {}).get("match"):
                 continue
             signs = []
@@ -131,4 +175,6 @@ def mark_clouds(results: list[dict]) -> None:
             if size >= LARGE:
                 signs.append(f"{size} pixels, larger than any aircraft seen")
             if len(signs) >= CLOUD_SIGNS:
-                f["cloud"] = {"signs": signs}
+                f["_cloud_rule"] = signs
+                if f.get("_cloud_mark") is None:
+                    f["cloud"] = {"signs": signs}

@@ -114,3 +114,29 @@ def test_two_signs_make_a_cloud_and_a_matched_aircraft_never_is_one():
     assert len(field[0]["cloud"]["signs"]) == 2
     assert reasons({**field[0], "track6": {"curved": True, "worst_heat_off_m": 47, "bend_m_s2": 51},
                     "wind": {"drifting": False}}) == {}
+
+
+def test_a_cloud_label_by_hand_wins_over_the_rule(tmp_path, monkeypatch):
+    from spx import annotate, store
+    from spx.compelling import reasons
+    monkeypatch.setattr(store, "COMPELLING", tmp_path)
+
+    def find(lat, lon, **more):
+        return {"lat": lat, "lon": lon, "speed": 62.0, "heading": 40.0, "aircraft": {"match": None},
+                "blobs": {"blue": {"area": 12, "peak": 30.0}}, **more}
+    scrap = find(37.28, -74.0, wind={"drifting": True}, overlay_before=0.6)   # two signs
+    lone = find(36.0, -75.0, track6={"curved": True, "worst_heat_off_m": 47, "bend_m_s2": 51})
+    res = {"datetime": "2026-12-02T15:52:00Z", "scene": "S2C_T18SWG_20261202T154752_L2A",
+           "finds": [scrap, lone]}
+    annotate.mark_clouds([res])
+    assert scrap.get("cloud") and not lone.get("cloud") and "curved" in reasons(lone)
+    annotate.set_cloud_label(res, scrap, False)   # you say the rule is wrong
+    annotate.set_cloud_label(res, lone, True)     # you say this one is cloud
+    annotate.mark_clouds([res])
+    assert not scrap.get("cloud") and len(scrap["_cloud_rule"]) == 2
+    assert lone["cloud"]["by_hand"] and reasons(lone) == {}
+    said = {(l["cloud"], len(l["rule_said"])) for l in annotate.load_cloud_labels()}
+    assert said == {(False, 2), (True, 0)}
+    annotate.set_cloud_label(res, lone, None)     # taking a label away gives the rule back
+    annotate.mark_clouds([res])
+    assert not lone.get("cloud")
