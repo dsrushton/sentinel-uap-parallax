@@ -219,10 +219,26 @@ class Window(QMainWindow):
         top.addWidget(self.count)
 
         top.addSpacing(6)
-        top.addWidget(h2("Scene"))
-        self.scene = QComboBox()
-        self.scene.currentIndexChanged.connect(self.refill)
-        top.addWidget(self.scene)
+        # One choice of when and where, obeyed by the list and the map alike.
+        top.addWidget(h2("When"))
+        self.year, self.month, self.day, self.day_to = QComboBox(), QComboBox(), QComboBox(), QComboBox()
+        for name, box in (("year", self.year), ("month", self.month), ("day", self.day), ("to", self.day_to)):
+            box.setMaxVisibleItems(32)
+            box.activated.connect(lambda _=0, name=name: self.pick_when(name))
+        self.day_to.setToolTip("Pick a second day to show every pass from the first day to this one.")
+        for a, b in ((self.year, self.month), (self.day, self.day_to)):
+            row = QHBoxLayout()
+            row.setSpacing(5)
+            row.addWidget(a, 1)
+            row.addWidget(b, 1)
+            top.addLayout(row)
+        top.addWidget(h2("Where"))
+        self.tile = QComboBox()
+        self.tile.setMaxVisibleItems(32)
+        self.tile.setToolTip("One of the satellite's 110 km tiles, or all of them. Only tiles with\n"
+                             "scenes in the chosen days are listed.")
+        self.tile.activated.connect(lambda _=0: self.pick_when("tile"))
+        top.addWidget(self.tile)
 
         top.addWidget(h2("Colour copies"))
         row = QHBoxLayout()
@@ -335,7 +351,6 @@ class Window(QMainWindow):
         self.map = MapView()
         self.map.findClicked.connect(self.pick_on_map)
         self.map.dateStep.connect(self.step_date)
-        self.map.datePicked.connect(self.pick_date)
         self.map.keepToggled.connect(self.keep_pass)
         self.draw.clicked.connect(self.map.set_drawing)
         self.map.drawingChanged.connect(self.draw.setChecked)
@@ -393,7 +408,7 @@ class Window(QMainWindow):
         self.facts.setWordWrap(True)
         self.facts.setTextInteractionFlags(Qt.TextSelectableByMouse)
         keys = QLabel("<b>Map keys</b><br>Arrows: jump a screen &nbsp;·&nbsp; + − zoom<br>"
-                      ", . : pass before / after (or the date boxes on the map)<br>F or click in the square: rebuilt / as captured<br>"
+                      ", . : pass before / after, within the days chosen<br>F or click in the square: rebuilt / as captured<br>"
                       "B: imagery on / off &nbsp;·&nbsp; Home: search area")
         keys.setStyleSheet(f"color:{MUTE};font-size:11.5px")
         keys.setWordWrap(True)
@@ -442,24 +457,110 @@ class Window(QMainWindow):
         for sc in search.load().values():
             by_date.setdefault(pass_key(sc["datetime"], sc["id"]), {})[sc["id"]] = sc
         self.dates = {d: list(v.values()) for d, v in sorted(by_date.items())}
-        self.map.set_dates(list(self.dates))
         self.map.set_kept(store.load_kept())
-        if getattr(self, "date", None) not in self.dates:
-            self.date = next(reversed(self.dates), None)
-        keep = self.scene.currentData()
-        self.scene.blockSignals(True)
-        self.scene.clear()
-        n = sum(len(r["finds"]) for r in self.results)
-        self.scene.addItem(f"All scenes  ({n} finds)", None)
-        for r in self.results:
-            note = (f"skipped, {r['window_cloud']:.0%} cloud" if r.get("skipped_for_cloud")
-                    else str(len(r["finds"])))
-            self.scene.addItem(f"{r['datetime'][:10]}  {r['scene'].split('_')[1]}  ({note})",
-                               r["key"])
-        i = self.scene.findData(keep)
-        self.scene.setCurrentIndex(max(i, 0))
-        self.scene.blockSignals(False)
+        self.fill_when()
+        ks = self.passes()
+        if getattr(self, "date", None) not in ks:
+            self.date = ks[-1] if ks else None
         self.refill()
+
+    # ---- when and where
+
+    def fill_when(self):
+        """Fill the When and Where boxes, keeping what is chosen where it still exists. Each
+        box lists only what has scenes, so an empty combination cannot be picked."""
+        import calendar
+        from collections import Counter
+        y, m, d, d2, t = (b.currentData() for b in (self.year, self.month, self.day, self.day_to, self.tile))
+        keys = list(self.dates)
+
+        def fill(box, items, want, enabled=True):
+            box.blockSignals(True)
+            box.clear()
+            for text, data in items:
+                box.addItem(text, data)
+            box.setCurrentIndex(max(box.findData(want), 0))
+            box.setEnabled(enabled and len(items) > 1)
+            box.blockSignals(False)
+            return box.currentData()
+
+        y = fill(self.year, [("All years", None)] + [(v, v) for v in sorted({k[:4] for k in keys})], y)
+        months = sorted({k[5:7] for k in keys if k[:4] == y}) if y else []
+        m = fill(self.month, [("All months", None)] + [(calendar.month_name[int(v)], v) for v in months], m, bool(y))
+        days = [k for k in keys if y and m and k[:7] == f"{y}-{m}"]
+        per_day = Counter(k[:10] for k in days)
+        d = fill(self.day, [("All days", None)] + [
+            (f"{int(k[8:10])}" + (f"  ·  {k[11:]}" if per_day[k[:10]] > 1 else ""), k) for k in days], d, bool(m))
+        later = sorted({k[:10] for k in days if d and k[:10] > d[:10]})
+        fill(self.day_to, [("to…", None)] + [(f"to {int(v[8:10])}", v) for v in later], d2, bool(d))
+        # tiles with scenes in those days, with what the search made of each
+        ks = set(self.passes(tile=False))
+        finds, searched, listed = Counter(), set(), set()
+        for k in ks:
+            listed |= {sc["id"].split("_")[1] for sc in self.dates[k]}
+        for r in self.results:
+            if pass_key(r["datetime"], r["scene"]) in ks:
+                name = r["scene"].split("_")[1]
+                if not r.get("skipped_for_cloud"):
+                    searched.add(name)
+                finds[name] += sum(self.shown(f) for f in r["finds"]) if hasattr(self, "clouds") else len(r["finds"])
+        items = [(f"All tiles  ({len(listed)})", None)]
+        for name in sorted(listed):
+            note = (f"{finds[name]} find{'s' * (finds[name] != 1)}" if finds[name] else
+                    "searched, no finds" if name in searched else "not searched")
+            items.append((f"{name}  ({note})", name))
+        fill(self.tile, items, t)
+
+    def passes(self, tile: bool = True) -> list[str]:
+        """The passes in the chosen days (and, unless told otherwise, over the chosen tile),
+        oldest first."""
+        y, m, d, d2, t = (b.currentData() for b in (self.year, self.month, self.day, self.day_to, self.tile))
+        ks = [k for k in self.dates if (not y or k[:4] == y) and (not m or k[5:7] == m)]
+        if d and d2:
+            ks = [k for k in ks if d[:10] <= k[:10] <= d2]
+        elif d:
+            ks = [k for k in ks if k == d]
+        if tile and t:
+            ks = [k for k in ks if any(sc["id"].split("_")[1] == t for sc in self.dates[k])]
+        return ks
+
+    def in_view(self, r) -> bool:
+        t = self.tile.currentData()
+        return pass_key(r["datetime"], r["scene"]) in self._passes and (not t or r["scene"].split("_")[1] == t)
+
+    def pick_when(self, level):
+        """A When or Where box was changed by hand. Narrower boxes go back to "all"."""
+        lower = {"year": (self.month, self.day, self.day_to), "month": (self.day, self.day_to),
+                 "day": (self.day_to,)}.get(level, ())
+        for box in lower:
+            box.setCurrentIndex(0)
+        self.fill_when()
+        ks = self.passes()
+        if self.date not in ks:
+            self.date = ks[-1] if ks else None
+        self.refill()
+        if not self.rows and self.date:  # nothing to jump to: show what was searched there
+            looked = sorted(pass_key(r["datetime"], r["scene"]) for r in self.results if self.in_view(r))
+            if looked and self.date not in looked:
+                self.date = looked[-1]  # the newest pass that was searched here
+                self.show_date()
+            boxes = [corners(r) for r in self.results if self.in_view(r) and r.get("window")
+                     and pass_key(r["datetime"], r["scene"]) == self.date]
+            if boxes:
+                lats, lons = [p[0] for b in boxes for p in b], [p[1] for b in boxes for p in b]
+                self.map.fit((min(lons), min(lats), max(lons), max(lats)))
+        self.map.setFocus()
+
+    def pick_date(self, key):
+        """Show one pass: set the When boxes to it."""
+        if key not in self.dates:
+            return
+        for box, value in ((self.year, key[:4]), (self.month, key[5:7]), (self.day, key)):
+            box.setCurrentIndex(max(box.findData(value), 0))
+            self.fill_when()
+        self.day_to.setCurrentIndex(0)
+        self.tile.setCurrentIndex(0)
+        self.pick_when("to")
 
     def set_match(self, key):
         self.match_mode = key
@@ -468,7 +569,7 @@ class Window(QMainWindow):
         self.refill()
 
     def refill(self):
-        key = self.scene.currentData()
+        self._passes = set(self.passes())
         lo = self.speed.value()
         self.speed_lab.setText(f"APPARENT SPEED  ·  {lo} m/s AND UP" if lo else "APPARENT SPEED  ·  ANY")
         need = 4 if self.b4.isChecked() else 3
@@ -476,7 +577,7 @@ class Window(QMainWindow):
             m = bool((f.get("aircraft") or {}).get("match"))
             return self.match_mode == "all" or m == (self.match_mode == "matched")
         kind = self.kind.currentData()
-        self.rows = [(r, f) for r in self.results if key in (None, r["key"])
+        self.rows = [(r, f) for r in self.results if self.in_view(r)
                      for f in r["finds"] if f["bands"] >= need and f["speed"] >= lo and match_ok(f)
                      and (kind == "all" or kind in self.tags(f)) and self.shown(f)]
         self.rows.sort(key=lambda rf: -rf[1]["score"])
@@ -485,6 +586,15 @@ class Window(QMainWindow):
         for r, f in self.rows:
             it = QListWidgetItem(self.item_text(r, f))
             self.list.addItem(it)
+        if not self.rows:  # say why the list is empty
+            looked = [r for r in self.results if self.in_view(r)]
+            note = QListWidgetItem(
+                "Nothing has been searched here in these days." if not looked else
+                "Too cloudy to search here in these days." if all(r.get("skipped_for_cloud") for r in looked) else
+                "Searched, no finds." if not any(r["finds"] for r in looked) else
+                "No finds pass the filters above.")
+            note.setFlags(Qt.NoItemFlags)
+            self.list.addItem(note)
         self.list.blockSignals(False)
         total = sum(len(r["finds"]) for r in self.results)
         skipped = sum(bool(r.get("skipped_for_cloud")) for r in self.results)
@@ -545,13 +655,18 @@ class Window(QMainWindow):
         return ("Not checked" if "error" in (f.get("aircraft") or {"error": 1}) else "Unidentified") + extra
 
     def show_date(self):
+        """Draw the map: the picture of one pass (`self.date`), with the finds and searched
+        tiles of every pass in the chosen days. Those of other passes are drawn faint."""
         d = self.date
+        self._passes = set(self.passes())
         scenes = self.dates.get(d, []) if d else []
-        res = [r for r in self.results if pass_key(r["datetime"], r["scene"]) == d]
+        view = [r for r in self.results if self.in_view(r)]
+        res = [r for r in view if pass_key(r["datetime"], r["scene"]) == d]
         cur = self.rows[self.list.currentRow()] if 0 <= self.list.currentRow() < len(self.rows) else None
         self.map.set_finds([{"key": r["key"], "n": f["n"], "lat": f["lat"], "lon": f["lon"],
-                             "selected": bool(cur and cur[0] is r and cur[1] is f)}
-                            for r in res for f in r["finds"] if self.shown(f)])
+                             "selected": bool(cur and cur[0] is r and cur[1] is f),
+                             "other": pass_key(r["datetime"], r["scene"]) != d}
+                            for r in view for f in r["finds"] if self.shown(f)])
         if not d:
             self.map.set_regions([])
             self.map.set_date(None, [], "Use Get more scenes, on the left")
@@ -560,19 +675,24 @@ class Window(QMainWindow):
         n = sum(self.shown(f) for r in res for f in r["finds"])
         hidden = sum(len(r["finds"]) for r in res) - n
         skipped = sum(bool(r.get("skipped_for_cloud")) for r in res)
-        i = list(self.dates).index(d) + 1
-        cap = (f"Sentinel-2{d[-1]} · {times[0]} UTC · {n} find{'s' * (n != 1)}"
+        ks = sorted(self._passes)
+        every = sum(self.shown(f) for r in view for f in r["finds"])
+        cap = (f"{times[0]} UTC · {n} find{'s' * (n != 1)} on this pass"
                + (f" · {hidden} cloud hidden" if hidden else "")
                + (f" · {skipped} tile{'s' * (skipped != 1)} too cloudy" if skipped else "")
-               + f" · pass {i} of {len(self.dates)}")
-        # What was searched on this pass, to outline on the map.
+               + (f" · pass {ks.index(d) + 1} of the {len(ks)} chosen"
+                  f" ({every - n} find{'s' * (every - n != 1)} on the others, drawn faint)"
+                  if len(ks) > 1 and d in ks else ""))
+        # What was searched, to outline on the map.
         done = {r["key"].split("__land")[0].split("__sea")[0] for r in res}
+        t = self.tile.currentData()
         listed = {f"{sc['id']}__{sc['aoi']}" for sc in search.load().values()
-                  if pass_key(sc["datetime"], sc["id"]) == d}
+                  if pass_key(sc["datetime"], sc["id"]) == d and (not t or sc["id"].split("_")[1] == t)}
         waiting = len(listed - done)
         self.map.set_regions(
             [{"corners": corners(r), "skipped": bool(r.get("skipped_for_cloud")),
-              "cloud": r.get("window_cloud", 0)} for r in res if r.get("window")],
+              "cloud": r.get("window_cloud", 0), "other": pass_key(r["datetime"], r["scene"]) != d}
+             for r in view if r.get("window")],
             f"Outlined in green: searched ({len(res) - skipped})"
             + (f" · dashed orange: too cloudy ({skipped})" if skipped else "")
             + (f" · no outline: not searched yet ({waiting})" if waiting else "")
@@ -634,13 +754,8 @@ class Window(QMainWindow):
         self.log.appendPlainText(f"New search area {name}: {km_w:.0f} × {km_h:.0f} km. Set the "
                                  "dates and press Find and scan to search it.")
 
-    def pick_date(self, key):
-        if key in self.dates:
-            self.date = key
-            self.show_date()
-
     def step_date(self, step):
-        ds = list(self.dates)
+        ds = self.passes()  # , and . step through the passes of the chosen days
         if not ds:
             return
         i = ds.index(self.date) if self.date in ds else len(ds) - 1

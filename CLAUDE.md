@@ -164,6 +164,16 @@ None of this removes a find. It adds labels.
   drifting with the wind, and fast, curved, hot, cold, still or seen twice. The labels are
   expected to change as we go.
 
+## Choosing what is on show in the app
+
+One choice, in the left panel, drives both the list and the map: **When** (year, month, day,
+and an optional "to" day for a run of days; each can be "all") and **Where** (one of the
+satellite's tiles, or all). The boxes list only what has scenes. A "scene" is what you get by
+narrowing to one day and one tile; there is no separate scene picker any more (it conflicted
+with the date picker that used to sit on the map). The picture is always of one pass, named
+at the top left of the map; finds and outlines from the other chosen passes are drawn faint,
+and `,` and `.` step through the chosen passes.
+
 ## Search areas
 
 Built-in areas are the `AOIS` list in `spx/config.py`. Areas drawn in the app ("Draw a new

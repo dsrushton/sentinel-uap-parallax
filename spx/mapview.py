@@ -11,23 +11,23 @@ and it is saved as an area to search.
 
 "Keep", beside the day, marks an important pass: its full scan pictures are then saved.
 
-The year, month and day boxes at the top left pick the pass to show. They list only the days
-that have scenes. What was searched on that pass is outlined: green where the search ran,
-dashed orange where it was skipped for cloud. A picture with no outline was listed but not
-searched.
+The picture is of one pass, named at the top left. Which finds and passes are on show is
+chosen in the app's "When" and "Where" boxes; when that is more than one pass, finds and
+outlines from the other passes are drawn faint. What was searched is outlined: green where
+the search ran, dashed orange where it was skipped for cloud. A picture with no outline was
+listed but not searched.
 """
 
 from __future__ import annotations
 
 import calendar
-import datetime as dt
 import math
-from collections import Counter, OrderedDict
+from collections import OrderedDict
 
 import numpy as np
 from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, Qt, QThreadPool, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import QCheckBox, QComboBox, QWidget
+from PySide6.QtWidgets import QCheckBox, QWidget
 
 from . import tiles
 from .config import AOIS
@@ -89,7 +89,6 @@ class _Job(QRunnable):
 class MapView(QWidget):
     findClicked = Signal(str, int)  # scene key, find number
     dateStep = Signal(int)  # -1 or +1
-    datePicked = Signal(str)  # a pass, as "2026-12-12 S2C"
     keepToggled = Signal(str, bool)  # a pass, and whether to keep its scan pictures
     areaDrawn = Signal(object)  # (west, south, east, north) of a box dragged on the map
     drawingChanged = Signal(bool)
@@ -106,22 +105,11 @@ class MapView(QWidget):
         self.cx, self.cy = tiles.world_px(-75.6, 36.83, self.z)
         self.date: str | None = None
         self.scenes: list[dict] = []
-        self.keys: list[str] = []  # every pass there is, oldest first
-        self.regions: list[dict] = []  # dicts with corners [(lat, lon) x4] and skipped
+        self.regions: list[dict] = []  # dicts with corners [(lat, lon) x4], skipped, other
         self.caption2 = ""
-        self.pick: dict[str, QComboBox] = {}
-        x = 22
-        for name, width in (("year", 76), ("month", 118), ("day", 104)):
-            c = self.pick[name] = QComboBox(self)
-            c.setGeometry(x, 20, width, 26)
-            c.setFocusPolicy(Qt.NoFocus)  # the arrow keys stay with the map
-            c.setMaxVisibleItems(31)
-            c.activated.connect(lambda _=0, name=name: self._picked(name))
-            c.hide()
-            x += width + 6
         self.kept: set[str] = set()
         self.keep = QCheckBox("Keep", self)
-        self.keep.setGeometry(x + 6, 20, 90, 26)
+        self.keep.setGeometry(520, 18, 90, 26)
         self.keep.setFocusPolicy(Qt.NoFocus)
         self.keep.setToolTip("Tick for an important day: the full scan pictures of this pass are\n"
                              "downloaded and kept on this computer (about 120 MB a scene).\n"
@@ -153,14 +141,11 @@ class MapView(QWidget):
             for k in [k for k in self._cache if k[0] == "s2" and k[1] == date]:
                 del self._cache[k]
         self.date, self.scenes, self.caption = date, scenes, caption
-        self._fill()
+        self.keep.setVisible(bool(date))
+        self.keep.setChecked(date in self.kept)
         self._s2pool.clear()
         self._pending = {k for k in self._pending if k[0] != "s2"}
         self.update()
-
-    def set_dates(self, keys: list[str]):
-        self.keys = sorted(keys)
-        self._fill()
 
     def set_drawing(self, on: bool):
         if on == self.drawing:
@@ -182,47 +167,6 @@ class MapView(QWidget):
     def set_regions(self, regions: list[dict], caption2: str = ""):
         self.regions, self.caption2 = regions, caption2
         self.update()
-
-    def _fill(self):
-        """Set the three boxes to the pass on show, listing only what has scenes."""
-        d = self.date
-        for c in self.pick.values():
-            c.blockSignals(True)
-            c.clear()
-        if d in self.keys:
-            for y in sorted({k[:4] for k in self.keys}):
-                self.pick["year"].addItem(y, y)
-            for m in sorted({k[5:7] for k in self.keys if k[:4] == d[:4]}):
-                self.pick["month"].addItem(calendar.month_name[int(m)], m)
-            days = [k for k in self.keys if k[:7] == d[:7]]
-            per_day = Counter(k[:10] for k in days)
-            for k in days:  # two satellites can pass on one day: then say which
-                sat = f"  ·  {k[11:]}" if per_day[k[:10]] > 1 else ""
-                self.pick["day"].addItem(f"{int(k[8:10])}{sat}", k)
-            for name, value in (("year", d[:4]), ("month", d[5:7]), ("day", d)):
-                self.pick[name].setCurrentIndex(self.pick[name].findData(value))
-        for c in self.pick.values():
-            c.blockSignals(False)
-            c.setVisible(c.count() > 0)
-        self.keep.setVisible(d in self.keys)
-        self.keep.setChecked(d in self.kept)
-
-    def _picked(self, level: str):
-        """A box was changed by hand. A new year or month lands on the nearest day it has."""
-        cur = self.date
-        if level == "day" or not cur:
-            key = self.pick["day"].currentData()
-        else:
-            y = int(self.pick["year"].currentData())
-            m = int(self.pick["month"].currentData()) if level == "month" else int(cur[5:7])
-            want = dt.date(y, m, min(int(cur[8:10]), 28))
-            pool = [k for k in self.keys if int(k[:4]) == y and (level == "year" or int(k[5:7]) == m)]
-            key = min(pool, key=lambda k: abs((dt.date.fromisoformat(k[:10]) - want).days), default=None)
-        self.setFocus()
-        if key and key != cur:
-            self.datePicked.emit(key)
-        else:
-            self._fill()
 
     def set_finds(self, finds: list[dict]):
         self.finds = finds
@@ -352,15 +296,18 @@ class MapView(QWidget):
     def _paint_regions(self, p):
         """What was searched on this pass: each tile's part of the search area."""
         p.setFont(QFont(self.font().family(), 8))
-        for r in sorted(self.regions, key=lambda r: not r["skipped"]):  # searched on top
+        # this pass on top of the other passes on show, searched on top of skipped
+        for r in sorted(self.regions, key=lambda r: (not r.get("other"), not r["skipped"])):
             pts = [self._screen(lat, lon) for lat, lon in r["corners"]]
             colour = QColor(HOT if r["skipped"] else DONE)
-            p.setPen(QPen(colour, 1.5, Qt.DashLine if r["skipped"] else Qt.SolidLine))
+            other = bool(r.get("other"))
+            colour.setAlpha(70 if other else 255)
+            p.setPen(QPen(colour, 1 if other else 1.5, Qt.DashLine if r["skipped"] else Qt.SolidLine))
             fill = QColor(colour)
-            fill.setAlpha(26 if r["skipped"] else 0)
+            fill.setAlpha(26 if r["skipped"] and not other else 0)
             p.setBrush(fill)
             p.drawPolygon(QPolygonF(pts))
-            if r["skipped"] and abs(pts[1].x() - pts[0].x()) > 150:
+            if r["skipped"] and not other and abs(pts[1].x() - pts[0].x()) > 150:
                 self._text(p, pts[3] + QPointF(6, -6), f"too cloudy ({r['cloud']:.0%}), not searched", HOT)
 
     def _paint_drawing(self, p):
@@ -404,10 +351,17 @@ class MapView(QWidget):
     def _paint_finds(self, p):
         framed = self.frame and QRectF(self._screen(*self.frame["nw"]),
                                        self._screen(*self.frame["se"])).width() >= 40
-        for f in sorted(self.finds, key=lambda f: f["selected"]):
+        for f in sorted(self.finds, key=lambda f: (f["selected"], not f.get("other"))):
             if f["selected"] and framed:
                 continue
             c = self._screen(f["lat"], f["lon"])
+            if f.get("other") and not f["selected"]:  # from another pass than the picture
+                faint = QColor(HOT)
+                faint.setAlpha(120)
+                p.setPen(QPen(faint, 1.2))
+                p.setBrush(Qt.NoBrush)
+                p.drawEllipse(c, 4, 4)
+                continue
             p.setPen(QPen(QColor(FG if f["selected"] else HOT), 2))
             p.setBrush(QColor(HOT) if f["selected"] else Qt.NoBrush)
             p.drawEllipse(c, 8 if f["selected"] else 6, 8 if f["selected"] else 6)
@@ -434,14 +388,16 @@ class MapView(QWidget):
     def _paint_furniture(self, p):
         w, h = self.width(), self.height()
         # date box, as on the CADORS map
-        box = QRectF(12, 12, 470, 82)
+        box = QRectF(12, 12, 610, 82)
         p.setPen(QPen(QColor(LINE), 1))
         p.setBrush(QColor(20, 21, 23, 215))
         p.drawRoundedRect(box, 8, 8)
-        if not self.pick["day"].count():  # otherwise the three boxes say the date
-            p.setPen(QColor(FG))
-            p.setFont(QFont(self.font().family(), 15, QFont.DemiBold))
-            p.drawText(box.adjusted(12, 6, 0, 0), Qt.AlignLeft | Qt.AlignTop, "No scenes yet")
+        d = self.date
+        title = (f"{int(d[8:10])} {calendar.month_name[int(d[5:7])]} {d[:4]}  ·  Sentinel-2{d[-1]}"
+                 if d else "No scenes yet")
+        p.setPen(QColor(FG))
+        p.setFont(QFont(self.font().family(), 15, QFont.DemiBold))
+        p.drawText(box.adjusted(12, 6, 0, 0), Qt.AlignLeft | Qt.AlignTop, title)
         p.setPen(QColor(DIM))
         p.setFont(QFont(self.font().family(), 9))
         p.drawText(box.adjusted(12, 0, -8, -26), Qt.AlignLeft | Qt.AlignBottom, self.caption)
