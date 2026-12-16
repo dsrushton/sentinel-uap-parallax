@@ -22,6 +22,27 @@ def result(col):
             "window": {"transform": [10, 0, 400000, 0, -10, 4100000], "crs": "EPSG:32618"}}
 
 
+def test_the_strip_is_read_from_the_mask_when_there_is_one(monkeypatch):
+    """The 5 km grids put this find on the west strip; the per-pixel map says east."""
+    from rasterio.transform import from_origin
+    monkeypatch.setattr(geometry, "load", lambda *_: fake_geo())
+    monkeypatch.setattr(geometry, "metadata_href", lambda s: "")
+    a = np.ones((1098, 1098), np.uint8)
+    a[:, 530:] = 2  # the real hand-over is at 53 km, not the 55 km the grids suggest
+    mask = {b: (a, from_origin(400000, 4100000, 100, 100)) for b in ("blue", "green", "red", "nir")}
+    monkeypatch.setattr(geometry, "masks", lambda _: mask)
+    r = result(5380)  # 53.8 km east
+    r["finds"][0]["blobs"] = {b: {"dr": 0, "dc": 10 * i} for i, b in enumerate(("blue", "nir", "green", "red"))}
+    geometry.annotate(r, {})
+    f = r["finds"][0]
+    assert f["strip"]["number"] == 2 and f["strip"]["source"] == "mask" and f["heading_certain"]
+    assert f["heading"] == 90.0 and f["strip"]["edge_m"] == 900
+    r = result(5290)  # copies either side of the hand-over: not certain
+    r["finds"][0]["blobs"] = {"blue": {"dr": 0, "dc": 0}, "red": {"dr": 0, "dc": 30}}
+    geometry.annotate(r, {})
+    assert not r["finds"][0]["heading_certain"] and r["finds"][0]["strip"]["by_copy"] == {"blue": 1, "red": 2}
+
+
 def test_heading_is_turned_round_on_a_red_first_strip(monkeypatch):
     monkeypatch.setattr(geometry, "load", lambda *_: fake_geo())
     monkeypatch.setattr(geometry, "metadata_href", lambda s: "")

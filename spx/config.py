@@ -92,7 +92,13 @@ PIXEL_M = 10.0
 class DetectConfig:
     # Approximate sensing time of each band relative to B02, seconds. Each band's detector
     # sits at a different place on the focal plane, so it sees a point a moment later.
-    # From memory of the literature: a starting point, to be calibrated from real aircraft.
+    # These are ESA's published figures (Sentinel-2 MSI technical guide, the table of
+    # inter-band delays; reprinted as Table 2 of Binet, Bergsma and Poulain 2022, "Accurate
+    # Sentinel-2 inter-band time delays", and Table 1 of Heiselberg 2019). Checked 15 December
+    # 2026. They are averages: the real delay runs about 3% longer at the swath edges than
+    # the middle, and varies about 2% along the orbit. The same table gives the heat bands
+    # as 1.468 s (B11) and 2.085 s (B12); those are not used here, because where the heat
+    # copies fall is taken from each scene's own geometry file (`frac` in geometry.py).
     band_dt: tuple[tuple[str, float], ...] = (
         ("blue", 0.0), ("nir", 0.264), ("green", 0.527), ("red", 1.005))
     bg_size: int = 31  # local background box, px

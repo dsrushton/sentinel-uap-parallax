@@ -756,7 +756,10 @@ class Window(QMainWindow):
                       f" &nbsp;({f['speed'] * 1.944:.0f} kt)<br>heading {self.heading(f)}, "
                       f"measured from the copies"),
             ("Sensor strip", (f"{strip['number']} of 12, {'blue' if strip['blue_first'] else 'red'} recorded first"
-                              + ("" if strip["certain"] else "<br>near a strip edge: heading may be reversed"))
+                              + ("" if strip["certain"] else
+                                 "<br>its copies fall on two strips: heading may be reversed"
+                                 if strip.get("by_copy") else
+                                 "<br>near a strip edge: heading may be reversed"))
                              if strip else "not worked out: heading may be reversed"),
             ("Copies", f"{f['bands']} of 4 bands, {f['span'] * 10:.0f} m end to end"
                        + (" (far search)" if f.get("far") else "")),

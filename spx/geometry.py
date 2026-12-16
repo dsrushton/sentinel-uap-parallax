@@ -8,16 +8,26 @@ strip its heading comes out backwards. The speed is right either way.
 Every scene comes with a small geometry file that gives, for each strip and band, the angle
 the satellite looked from, on a 5 km grid. From it this module works out:
 
-- which strip a find is on, so the heading can be turned round where needed;
+- which strip a find is on, so the heading can be turned round where needed (only as a
+  fallback: see below);
 - the height push: how far apart the copies of a motionless object would land for each
   kilometre of height, and in which direction. With a flight-tracking match, that gives the
   object's height from the copies alone, as a check.
+
+Which strip a pixel came from is read from ESA's own per-pixel map (the detector footprint
+mask, one small file per band), fetched from the public copy of the Level-1C product on
+Google Cloud. The 5 km grids were used for this before, taking the edge between two strips
+as the middle of where their grids overlap. On 8 December 2026 that put an edge about 850 m
+from where it really was and turned a Gulfstream's heading round (see CLAUDE.md). The grids
+are now only used when the mask cannot be fetched, with a wider margin of doubt.
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import math
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
@@ -29,7 +39,90 @@ from .config import DATA, DetectConfig
 META = DATA / "meta"
 BAND_ID = {"blue": 1, "green": 2, "red": 3, "nir": 7,  # the geometry file's band numbers
            "swir16": 11, "swir22": 12}  # the two heat-sensitive bands (20 m pixels)
-EDGE_M = 600.0  # nearer than this to a strip edge, the strip is not certain
+EDGE_M = 1500.0  # grid fallback only: nearer than this to its guessed edge, not certain
+#                  (600 until 15 December 2026; the guess has been seen 850 m out)
+MASKS = META / "detfoo"
+MASK_BAND = {"blue": "B02", "green": "B03", "red": "B04", "nir": "B08"}
+GCS = "https://storage.googleapis.com"
+BUCKET = "gcp-public-data-sentinel-2"
+UA = {"User-Agent": "Parallax/0.1 (research)"}
+
+
+def _listing(prefix: str) -> list[str]:
+    q = urllib.parse.urlencode({"prefix": prefix, "delimiter": "/", "maxResults": 100})
+    req = urllib.request.Request(f"{GCS}/storage/v1/b/{BUCKET}/o?{q}", headers=UA)
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(r.read()).get("prefixes", [])
+
+
+def mask_folder(scene_id: str) -> str | None:
+    """Where the Level-1C product of a scene keeps its masks. A scene id is like
+    S2A_T19TEH_20261208T152659_L2A; the product's tile folder carries the same time."""
+    sat, tile, stamp = scene_id.split("_")[:3]
+    t = tile[1:]
+    found = []
+    for product in _listing(f"tiles/{t[:2]}/{t[2]}/{t[3:]}/{sat}_MSIL1C_{stamp[:8]}"):
+        found += _listing(product + "GRANULE/")
+    exact = [g for g in found if g.rstrip("/").endswith(stamp)]
+    pick = sorted(exact or (found if len(found) == 1 else []))
+    return pick[-1] + "QI_DATA/" if pick else None  # the newest processing if there are two
+
+
+@functools.lru_cache(maxsize=64)
+def masks(scene_id: str) -> dict | None:
+    """The strip number of every pixel, per sharp band: {band: (array, dataset transform)}.
+    None when the files cannot be had; the caller then falls back to the 5 km grids."""
+    import rasterio
+    try:
+        out, folder = {}, None
+        for band, code in MASK_BAND.items():
+            path = MASKS / f"{scene_id}_{code}.jp2"
+            if not path.exists():
+                folder = folder or mask_folder(scene_id)
+                if folder is None:
+                    return None
+                MASKS.mkdir(parents=True, exist_ok=True)
+                req = urllib.request.Request(f"{GCS}/{BUCKET}/{folder}MSK_DETFOO_{code}.jp2", headers=UA)
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    data = r.read()
+                part = path.with_suffix(".part")
+                part.write_bytes(data)
+                part.replace(path)
+            with rasterio.open(path) as ds:
+                out[band] = (ds.read(1), ds.transform)
+        return out
+    except Exception:  # no network, an older product without these files, a bad file
+        return None
+
+
+def strip_at(mk: dict, copies: dict[str, tuple[float, float]]) -> dict | None:
+    """The strip each colour copy of a find was recorded by, from the masks. `copies` gives
+    each found copy's map position. Certain when every copy is on the same strip; when they
+    differ, the find straddles the line where one strip hands over to the next."""
+    seen, edge = {}, None
+    for band, (x, y) in copies.items():
+        if band not in mk:
+            continue
+        a, tf = mk[band]
+        inv = ~tf
+        c, r = int(inv.a * x + inv.b * y + inv.c), int(inv.d * x + inv.e * y + inv.f)
+        if not (0 <= r < a.shape[0] and 0 <= c < a.shape[1]) or a[r, c] == 0:
+            continue
+        seen[band] = int(a[r, c])
+        if edge is None:  # how far to the nearest pixel of another strip, up to 1.5 km
+            w = 150
+            box = a[max(r - w, 0):r + w + 1, max(c - w, 0):c + w + 1]
+            rr, cc = np.nonzero((box != a[r, c]) & (box != 0))
+            if rr.size:
+                d = np.hypot(rr - min(r, w), cc - min(c, w)).min()
+                edge = round(float(d) * abs(tf.a))
+            else:
+                edge = math.inf
+    if not seen:
+        return None
+    numbers = sorted(set(seen.values()), key=lambda n: -list(seen.values()).count(n))
+    return {"strip": numbers[0], "certain": len(numbers) == 1, "by_copy": seen,
+            "edge_m": None if edge is None or math.isinf(edge) else edge}
 
 
 def metadata_href(scene: dict) -> str:
@@ -132,10 +225,20 @@ def annotate(result: dict, scene: dict, cfg: DetectConfig | None = None) -> bool
     geo = load(result["scene"], metadata_href(scene))
     T, crs = result["window"]["transform"], result["window"]["crs"]
     to_geo = Transformer.from_crs(crs, geo["crs"], always_xy=True)
+    mk = masks(result["scene"])
+    table = {s["strip"]: s for s in _strip_table(geo)}
     for f in result["finds"]:
         raw = f.setdefault("heading_raw", f["heading"])
         x, y = to_geo.transform(T[2] + T[0] * (f["col"] + 0.5), T[5] + T[4] * (f["row"] + 0.5))
-        loc = locate(geo, x, y)
+        loc, source = locate(geo, x, y), "grid"
+        if mk:  # the per-pixel map, read at each colour copy
+            at = strip_at(mk, {b: to_geo.transform(T[2] + T[0] * (f["col"] + v["dc"] + 0.5),
+                                                   T[5] + T[4] * (f["row"] + v["dr"] + 0.5))
+                               for b, v in f.get("blobs", {}).items()})
+            if at and at["strip"] in table:
+                s = table[at["strip"]]
+                loc = {**at, "de": s["de"], "dn": s["dn"], "frac": s["frac"]}
+                source = "mask"
         if loc is None:
             f["strip"] = None
             f["heading"], f["heading_certain"] = raw, False
@@ -145,7 +248,10 @@ def annotate(result: dict, scene: dict, cfg: DetectConfig | None = None) -> bool
         # pointing south means blue first (as the finder assumes); north means red first.
         blue_first = loc["dn"] < 0
         f["strip"] = {"number": loc["strip"], "blue_first": blue_first,
-                      "certain": loc["certain"], "edge_m": loc["edge_m"], "frac": loc["frac"]}
+                      "certain": loc["certain"], "edge_m": loc["edge_m"], "frac": loc["frac"],
+                      "source": source}
+        if loc.get("by_copy") and not loc["certain"]:
+            f["strip"]["by_copy"] = loc["by_copy"]
         f["heading"] = raw if blue_first else round((raw + 180) % 360, 1)
         f["heading_certain"] = loc["certain"]
         # Height push in the corrected frame: apparent m/s added per km of height.

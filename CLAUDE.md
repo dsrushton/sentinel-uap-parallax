@@ -68,7 +68,23 @@ placed on strip 2 (red first), 664 m from the strip edge, just outside the 600 m
 margin, and marked certain. Its red copy is missing, which also fits a strip edge. The height
 from copies came out at -164,500 ft, which is a second sign of a wrong strip. So the order
 rule held and the strip assignment failed: the 600 m margin (`EDGE_M` in `geometry.py`) is too
-narrow, at least for an object at 45,000 ft. Not changed yet.
+narrow, at least for an object at 45,000 ft.
+
+**Cause found and fixed the same day.** The edge between two strips was guessed as the middle
+of where their 5 km angle grids overlap. ESA's per-pixel map for that scene (the detector
+footprint mask) puts the real hand-over about 850 m from the guess: the Gulfstream was on
+strip 1, 160 to 220 m from the line, and its red copy would have landed across it. The strip
+is now read from that map at every colour copy (`masks` and `strip_at` in `geometry.py`),
+fetched from the public Level-1C copy on Google Cloud (`gcp-public-data-sentinel-2`, about
+260 KB a scene, kept in `data/meta/detfoo`). Copies on two different strips make the heading
+uncertain. The grid guess is only a fallback, with `EDGE_M` widened to 1,500 m.
+
+After relabelling all 254 saved finds (every one got a map): 141 matched records, none
+uncertain, headings right on every strip 1 to 12 (6 to 18 aircraft each), median difference
+9 degrees. Three records changed from reversed to right: N887MM (51 / 65), EJM75 (14 / 15) and a
+second record of TCN751 (31 / 35) that had been marked certain 5 km from the guessed edge, at
+a tile corner. So the grid guess could be wrong by kilometres, not just hundreds of metres.
+The only ones still roughly opposite are the two wrong names (PDT6104, N5354R).
 
 Every strip from 1 to 12 has now been checked by a known aircraft. Before these two scans,
 strips 3 to 9 had not. Many unmatched objects are on strips 2
@@ -76,11 +92,14 @@ to 5. The cloud check covers strips 1 to 4.
 
 Known weak points:
 
-- Which strip a find is on is inferred from 5 km angle grids, not read from a per-pixel map.
-  Finds within 600 m of a strip edge are marked uncertain.
-- The exact per-pixel strip map (ESA's detector footprint mask) is not on the free source.
-- Band timings in `spx/config.py` are from memory. Heights worked out from matched aircraft
-  run 4% to 9% high; part of that is pressure altitude reading low in warm air.
+- Which strip a find is on now comes from ESA's per-pixel map. If that cannot be fetched the
+  5 km grids are used and `strip.source` reads "grid": treat those headings with doubt.
+- The hand-over line differs by up to about 60 m between the sharp bands, so a find within a
+  copy's length of it can have copies on two strips. Those are marked uncertain.
+- Band timings in `spx/config.py` are ESA's published figures (checked 15 December 2026).
+  They are averages: about 3% longer at the swath edges, 2% variation along the orbit.
+- Heights from copies against reported, on 81 matched aircraft above 5,000 ft: median 0.92,
+  middle 80% from 0.63 to 1.09. Earlier small samples ran 4% to 9% high. Not understood yet.
 
 ## What is worked out about each find (`spx annotate` redoes it for saved finds)
 
