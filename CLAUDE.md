@@ -171,6 +171,50 @@ search area", then drag a box on the map and name it) are saved in `data/areas.j
 added to `AOIS` when the program starts. A drawn area cannot take a built-in name. There is
 no way to remove one in the app yet; delete its entry from `data/areas.json` by hand.
 
+## What the sea search can and cannot catch (planted-object benchmark)
+
+`bench/inject.py` plants 4,832 synthetic objects into four kept W-72 scenes (three calm, one
+rough) and `bench/analyse.py` counts what the search recovers. Run both after any change to
+`detect.py`; results go in `data/bench/`, with the 15 December 2026 runs kept beside them
+(`before`, `fast`). A planted round spot on open water is the easy case: read the figures as
+close to a best case.
+
+As it stands (16 December 2026), calm sea, object 15 times the noise or brighter:
+100 to 3,900 m/s all recovered, speed within about 1% and heading within 3 degrees. At 10
+times the noise the ordinary search recovers about 80% up to 800 m/s. A single-pixel object
+needs about 15 (ordinary) or 20 (fast) times the noise. No false finds in any run.
+
+Three things were changed on the strength of it (15 and 16 December 2026):
+
+- **Rebuild check** (`overlay_match`): each copy is read from where it is. Before, the patch
+  could leave the red copy out, which lost objects above about 2,500 m/s flying near a pixel
+  axis and three-copy finds with blue missing.
+- **Far search** (`far_search`): accepts three copies on a straight line (any colour missing),
+  and all four on a smooth bend up to `FAR_BEND` (500 m/s2). Before, 1,000 m/s with a copy
+  missing was 0 of 24 and 2,000 m/s bending at 150 m/s2 was 0 of 24; both are now 24 of 24.
+- **Rough-sea search** (`clutter_search`, finds marked `clutter`): on a sea full of whitecaps
+  the grouping threw every clump out, object included, so the rough scene (7 November 2026,
+  T18SWG, about 8,000 specks per colour in 900 km2) recovered 0 to 12% at 100 to 340 m/s at
+  any brightness. Sets the grouping rejects are now looked at again: white spots (two or more
+  other colours on top) are set aside, the four-copy pattern is looked for directly, and each
+  copy must be bright in its own colour only (`purity`, as on land). The rough scene now
+  recovers 75 to 100% at 12 times the noise or brighter, with no false finds.
+
+On 16 kept real W-72 scenes the old and new search agree on all 34 earlier finds, and the
+rough-sea search adds 7. Looked at one by one: a pair of untracked objects flying side by side
+120 m apart (28 October 2026, 36.658, -75.691, 202 and 208 m/s on 302, nearest tracked
+aircraft 28 km), which the grouping had thrown out because eight copies in one set cannot be
+one object; one faint untracked object (23 October 2026, 36.552, -74.677, 197 m/s on 320);
+and four scraps of the 13 October 2026 cloud field, of the kind the cloud label hides. So the
+second look also recovers objects flying close together, on calm water too.
+
+The settings fingerprint was NOT changed by these, so scenes searched before 16 December 2026
+are not redone unless asked (`spx scan --aoi <area> --redo`). `versions.code` in each result
+says which commit searched it.
+
+Still open: a fast object with a copy missing that also bends; anything over about 3,980 m/s
+(`far_radius`); the rough-sea search needs all four copies.
+
 ## Roadmap
 
 - **Delete stored pictures of empty scenes** (asked for 15 December 2026, not built yet, to

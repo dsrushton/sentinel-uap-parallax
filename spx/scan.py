@@ -141,7 +141,7 @@ def _record(f: Find, i: int, to_ll, transform) -> dict:
         "row": round(f.row, 2), "col": round(f.col, 2), "bands": len(f.blobs),
         "speed": round(f.speed_m_s, 1), "heading": round(f.heading_deg, 1),
         "span": round(f.span_px, 2), "resid": round(f.resid_px, 2), "score": round(f.score, 3),
-        "noise": round(f.noise, 2), "far": f.far,
+        "noise": round(f.noise, 2), "far": f.far, "clutter": f.clutter,
         "curved": f.curved, "accel": round(f.accel_px_s2 * PIXEL_M, 1),
         "line_resid": round(f.line_resid_px, 2),
         "overlay": round(f.overlay, 2), "overlay_before": round(f.overlay_before, 2),

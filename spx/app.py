@@ -762,7 +762,8 @@ class Window(QMainWindow):
                                  "<br>near a strip edge: heading may be reversed"))
                              if strip else "not worked out: heading may be reversed"),
             ("Copies", f"{f['bands']} of 4 bands, {f['span'] * 10:.0f} m end to end"
-                       + (" (far search)" if f.get("far") else "")),
+                       + (" (far search)" if f.get("far") else "")
+                       + (" (rough-sea search)" if f.get("clutter") else "")),
             ("Line fit", f"{f['resid'] * 10:.0f} m off a straight line"),
             ("Overlay", f"{f.get('overlay', 0):.2f} match once rebuilt "
                         f"({f.get('overlay_before', 0):.2f} as captured)"),

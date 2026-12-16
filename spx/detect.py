@@ -46,6 +46,7 @@ class Find:
     accel_px_s2: float = 0.0  # size of the bend, as an apparent acceleration
     line_resid_px: float = 0.0  # how far the copies miss a straight line
     purity: float = 1.0  # land mode: 1 when each copy is bright in its own colour only
+    clutter: bool = False  # found by the rough-sea search, among a clump of bright specks
 
     @property
     def speed_m_s(self) -> float:
@@ -225,80 +226,197 @@ def overlay_match(bands: dict[str, np.ndarray], f: Find) -> tuple[float, float]:
     cr = int(round(np.mean([f.blobs[b].row for b in names])))
     cc = int(round(np.mean([f.blobs[b].col for b in names])))
     h, w = bands[names[0]].shape
-    if cr - half < 0 or cc - half < 0 or cr + half >= h or cc + half >= w:
-        return 0.0, 0.0
-    raw, moved = [], []
-    for b in names:
-        a = bands[b][cr - half:cr + half + 1, cc - half:cc + half + 1].astype(np.float32)
-        a = a - np.median(a)
-        raw.append(a)
-        moved.append(ndimage.shift(a, (f.row - f.blobs[b].row, f.col - f.blobs[b].col),
-                                   order=1, mode="nearest"))
-    def match(imgs, sl):
+
+    def match(imgs):
         out = []
         for i in range(len(imgs)):
             for j in range(i + 1, len(imgs)):
-                x, y = imgs[i][sl].ravel(), imgs[j][sl].ravel()
+                x, y = imgs[i].ravel(), imgs[j].ravel()
                 x, y = x - x.mean(), y - y.mean()
                 d = float(np.sqrt((x * x).sum() * (y * y).sum()))
                 out.append(float((x * y).sum()) / d if d > 0 else 0.0)
         return float(np.mean(out))
 
-    # moved copies all sit at the fitted B02 position, which is offset from the crop centre
-    dr, dc = int(round(f.row)) - cr, int(round(f.col)) - cc
-    c0 = (slice(max(half + dr - 8, 0), half + dr + 9), slice(max(half + dc - 8, 0), half + dc + 9))
-    return match(raw, (slice(None), slice(None))), match(moved, c0)
+    # As captured: the patch around the middle of the copies, cut short at the picture's edge.
+    r0, r1, c0, c1 = max(cr - half, 0), min(cr + half + 1, h), max(cc - half, 0), min(cc + half + 1, w)
+    raw = [bands[b][r0:r1, c0:c1].astype(np.float32) for b in names]
+    # Rebuilt: a 17 px window at the fitted blue position, each band read from where its own
+    # copy is. Reading it straight from the picture means a copy is never outside the patch,
+    # however fast the object or whichever copy is missing (until 15 December 2026 the patch
+    # was centred on the mean of the copies and could leave the red copy out).
+    pr, pc = int(round(f.row)), int(round(f.col))
+    rr, cc_ = np.mgrid[max(pr - 8, 0):min(pr + 9, h), max(pc - 8, 0):min(pc + 9, w)].astype(np.float32)
+    moved = [ndimage.map_coordinates(bands[b], [rr - (f.row - f.blobs[b].row), cc_ - (f.col - f.blobs[b].col)],
+                                     order=1, mode="nearest") for b in names]
+    return match(raw), match(moved)
+
+
+FAR_BEND = 50.0  # px/s2 (500 m/s2, about 50 g): the sharpest bend the far search follows
 
 
 def far_search(blobs: list[Blob], taken: set[int], cfg: DetectConfig) -> list[Find]:
     """Very fast objects. Their copies land hundreds of pixels apart, too far to be grouped
     as neighbours. Take strong spots that appear in one band only (nothing from another band
-    at the same place), pair a blue one with a red one up to `far_radius` away, and keep the
-    pair when green and near-infrared spots sit where a straight flight puts them."""
+    at the same place), pair two of them up to `far_radius` apart, and keep the pair when
+    the bands recorded between them have spots where the flight puts them.
+
+    Three ways in. All four copies on a straight line. Three copies on a straight line (one
+    colour missing: too faint, off the strip, or hidden). Or all four on a smooth bend, for
+    something turning or speeding up hard within the second; a bend needs all four, because
+    any three spots fit one."""
     dt = cfg.dt
     strong = [b for b in blobs if b.peak >= cfg.far_z and id(b) not in taken]
-    if len(strong) < 4:
-        return []
     per = {n: [b for b in strong if b.band == n] for n in BANDS}
-    if any(not v for v in per.values()):
+    if sum(bool(v) for v in per.values()) < cfg.min_bands:
         return []
-    pts = {n: np.array([[b.row, b.col] for b in v]) for n, v in per.items()}
-    trees = {n: cKDTree(p) for n, p in pts.items()}
+    pts = {n: np.array([[b.row, b.col] for b in v]).reshape(-1, 2) for n, v in per.items()}
+    trees = {n: cKDTree(p) for n, p in pts.items() if len(p)}
     # one band only: no spot from any other band within min_span of it
     alone = {}
-    for n in BANDS:
+    for n in trees:
         ok = np.ones(len(per[n]), bool)
-        for m in BANDS:
+        for m in trees:
             if m != n:
                 near = trees[m].query_ball_point(pts[n], cfg.min_span)
                 ok &= np.array([len(x) == 0 for x in near])
         alone[n] = ok
-    out = []
-    t_red = dt["red"] - dt["blue"]
-    for i, near in enumerate(trees["red"].query_ball_point(pts["blue"], cfg.far_radius)):
-        if not alone["blue"][i]:
+    order = sorted(BANDS, key=lambda n: dt[n])
+    cands = []  # (copies, -faintest peak, rms, Find)
+
+    def add(best, p0, v, rms, span, **more):
+        peak = min(b.peak for b in best.values())
+        score = (len(best) / 4) * np.exp(-rms / 1.5) * min(1.0, np.log10(max(peak, 1.0)) / 1.5)
+        cands.append((-len(best), -peak, rms,
+                      Find(float(p0[0]), float(p0[1]), best, (float(v[0]), float(v[1])), rms,
+                           span, float(score), far=True, **more)))
+
+    # The first and last copy of a set: blue and red, or with one of those missing, blue and
+    # green, or near-infrared and red.
+    for first, last in ((order[0], order[-1]), (order[0], order[-2]), (order[1], order[-1])):
+        if first not in trees or last not in trees:
             continue
-        for j in near:
-            if not alone["red"][j]:
+        between = [n for n in order if dt[first] < dt[n] < dt[last]]
+        t_all = dt[last] - dt[first]
+        reach = cfg.far_radius * t_all / (dt[order[-1]] - dt[order[0]])
+        for i, near in enumerate(trees[last].query_ball_point(pts[first], reach)):
+            if not alone[first][i]:
                 continue
-            step = pts["red"][j] - pts["blue"][i]
-            if np.hypot(*step) <= cfg.group_radius:
-                continue  # near enough that the ordinary grouping has already judged it
-            best = {"blue": per["blue"][i], "red": per["red"][j]}
-            for n in ("nir", "green"):
-                want = pts["blue"][i] + step * (dt[n] - dt["blue"]) / t_red
-                d, k = trees[n].query(want)
-                if d <= cfg.far_tol and alone[n][k]:
+            for j in near:
+                if not alone[last][j]:
+                    continue
+                step = pts[last][j] - pts[first][i]
+                span = float(np.hypot(*step))
+                if span <= cfg.group_radius:
+                    continue  # near enough that the ordinary grouping has already judged it
+                ends = {first: per[first][i], last: per[last][j]}
+                best = dict(ends)
+                for n in between:
+                    if n not in trees:
+                        continue
+                    want = pts[first][i] + step * (dt[n] - dt[first]) / t_all
+                    d, k = trees[n].query(want)
+                    if d <= cfg.far_tol and alone[n][k]:
+                        best[n] = per[n][k]
+                if len(best) >= max(cfg.min_bands, 3):
+                    p0, v, rms = fit(best, dt)
+                    if rms <= cfg.max_resid:
+                        add(best, p0, v, rms, span, line_resid_px=rms)
+                        if len(best) == len(BANDS):
+                            continue  # with a copy off the line, a bend through all four is
+                            #           tried as well, and is preferred if it fits
+                # A bend. From the blue-to-red line, a steady sideways pull moves the copy at
+                # time t off the line by a * t * (T - t) / 2. Take each near-infrared spot that
+                # could be such a copy, work out the pull, and look for green where it says.
+                if (first, last) != (order[0], order[-1]) or any(n not in trees for n in between):
+                    continue
+                n1, n2 = between
+                t1, t2 = dt[n1] - dt[first], dt[n2] - dt[first]
+                k1, k2 = t1 * (t_all - t1) / 2, t2 * (t_all - t2) / 2
+                line1 = pts[first][i] + step * t1 / t_all
+                for a in trees[n1].query_ball_point(line1, FAR_BEND * k1):
+                    if not alone[n1][a]:
+                        continue
+                    off = pts[n1][a] - line1
+                    want = pts[first][i] + step * t2 / t_all + off * k2 / k1
+                    d, b = trees[n2].query(want)
+                    if d > cfg.far_tol or not alone[n2][b]:
+                        continue
+                    bent = {**ends, n1: per[n1][a], n2: per[n2][b]}
+                    f = curved_find(bent, span, fit(bent, dt)[2], cfg)
+                    if f is not None:
+                        f.far = True
+                        cands.append((-4, -min(x.peak for x in bent.values()), f.resid_px, f))
+    out, used = [], set()
+    for *_, f in sorted(cands, key=lambda c: c[:3]):
+        if any(id(b) in used for b in f.blobs.values()):
+            continue  # each spot belongs to one find: most copies, then brightest, wins
+        used.update(id(b) for b in f.blobs.values())
+        out.append(f)
+    return out
+
+
+# Rough sea. On a sea full of whitecaps or glint, an object's copies sit in a clump of specks,
+# and a clump of more than `max_group` spots is thrown out whole. These settings are for the
+# second look at those clumps. Kept out of DetectConfig, like the land settings.
+CLUTTER_WHITE = 1.5  # px; spots of two or more other colours this near make a spot white: foam
+CLUTTER_TOL = 1.2  # px; how close the middle copies must sit to their place on the line
+CLUTTER_RESID = 1.0  # px; the four copies must fit a straight, evenly timed track this well
+
+
+def clutter_search(blobs: list[Blob], cfg: DetectConfig) -> list[Find]:
+    """The rough-sea search: a second look at the clumps the grouping threw out. Foam is
+    white, bright in every colour at the same place, so spots with other colours on top of
+    them are set aside. Among what is left the pattern is looked for directly, as on land:
+    a blue spot, a red spot within reach, and near-infrared and green spots where a straight
+    flight puts them. All four copies are needed, because among this many specks three line
+    up by chance."""
+    dt = cfg.dt
+    per = {n: [b for b in blobs if b.band == n] for n in BANDS}
+    if any(not v for v in per.values()):
+        return []
+    pts = {n: np.array([[b.row, b.col] for b in v]) for n, v in per.items()}
+    trees = {n: cKDTree(p) for n, p in pts.items()}
+    for n in BANDS:  # set the white ones aside
+        others = np.zeros(len(per[n]), int)
+        for m in BANDS:
+            if m != n:
+                others += np.array([len(x) > 0 for x in trees[m].query_ball_point(pts[n], CLUTTER_WHITE)])
+        per[n] = [b for b, k in zip(per[n], others) if k < 2]
+    if any(not v for v in per.values()):
+        return []
+    pts = {n: np.array([[b.row, b.col] for b in v]) for n, v in per.items()}
+    trees = {n: cKDTree(p) for n, p in pts.items()}
+    order = sorted(BANDS, key=lambda n: dt[n])
+    first, last = order[0], order[-1]
+    t_all = dt[last] - dt[first]
+    # as far as the ordinary search reaches: neighbouring copies up to group_radius apart
+    reach = cfg.group_radius * t_all / max(dt[b] - dt[a] for a, b in zip(order, order[1:]))
+    cands = []
+    for i, near in enumerate(trees[last].query_ball_point(pts[first], reach)):
+        for j in near:
+            step = pts[last][j] - pts[first][i]
+            span = float(np.hypot(*step))
+            if span < cfg.min_span:
+                continue
+            best = {first: per[first][i], last: per[last][j]}
+            for n in order[1:-1]:
+                d, k = trees[n].query(pts[first][i] + step * (dt[n] - dt[first]) / t_all)
+                if d <= CLUTTER_TOL:
                     best[n] = per[n][k]
             if len(best) < len(BANDS):
                 continue
             p0, v, rms = fit(best, dt)
-            if rms > cfg.max_resid:
+            if rms > CLUTTER_RESID:
                 continue
-            peak = min(b.peak for b in best.values())
-            score = np.exp(-rms / 1.5) * min(1.0, np.log10(max(peak, 1.0)) / 1.5)
-            out.append(Find(float(p0[0]), float(p0[1]), best, (float(v[0]), float(v[1])), rms,
-                            float(np.hypot(*step)), float(score), far=True))
+            cands.append((min(b.peak for b in best.values()), rms, best, p0, v, span))
+    out, used = [], set()
+    for peak, rms, best, p0, v, span in sorted(cands, key=lambda c: (-c[0], c[1])):
+        if any(id(b) in used for b in best.values()):
+            continue  # each spot belongs to one find: the brightest set wins
+        used.update(id(b) for b in best.values())
+        score = np.exp(-rms / 1.5) * min(1.0, np.log10(max(peak, 1.0)) / 1.5)
+        out.append(Find(float(p0[0]), float(p0[1]), best, (float(v[0]), float(v[1])), rms, span,
+                        float(score), line_resid_px=rms, clutter=True))
     return out
 
 
@@ -435,7 +553,7 @@ def detect(bands: dict[str, np.ndarray], mask: np.ndarray, cfg: DetectConfig,
             bb = find_blobs(z, name, t, cfg.max_blob_area)
         counts[name], thrs[name] = len(bb), t
         blobs.extend(bb)
-    raw, surface, taken = [], 0, set()
+    raw, surface, taken, clumps = [], 0, set(), []
     if ground:  # the near-infrared copy, where there is one, is added by `extend`
         for m in line_search(blobs, cfg):
             extend(m, blobs, cfg)
@@ -443,6 +561,8 @@ def detect(bands: dict[str, np.ndarray], mask: np.ndarray, cfg: DetectConfig,
             raw.append(m)
     for g in ([] if ground else group(blobs, cfg.group_radius)):
         m = measure(g, cfg)
+        if m is None and len(g) >= len(BANDS):
+            clumps.extend(g)  # a clump, or a set with stray specks in it: looked at again below
         if m == "surface":
             surface += 1
         elif m is not None:
@@ -451,7 +571,12 @@ def detect(bands: dict[str, np.ndarray], mask: np.ndarray, cfg: DetectConfig,
             raw.append(m)
             taken.update(id(b) for b in m.blobs.values())
     if not ground:
-        raw.extend(far_search(blobs, taken, cfg))
+        for m in far_search(blobs, taken, cfg):
+            if len(m.blobs) < len(BANDS):
+                extend(m, blobs, cfg)  # the fourth copy may lie further out along the line
+            raw.append(m)
+            taken.update(id(b) for b in m.blobs.values())
+        raw.extend(clutter_search([b for b in clumps if id(b) not in taken], cfg))
     finds = []
     for m in raw:
         i, j = int(m.row) // cfg.noise_tile, int(m.col) // cfg.noise_tile
@@ -463,6 +588,13 @@ def detect(bands: dict[str, np.ndarray], mask: np.ndarray, cfg: DetectConfig,
             # copy among houses scores badly on it even when it is a tracked aircraft.
             m.purity = purity(bands, m)
             if keep_all or m.purity >= LAND_PURITY:
+                finds.append(m)
+        elif m.clutter:
+            # On textured water the picture as captured already matches from colour to
+            # colour, because the waves do, so "better once rebuilt than before" is not a
+            # fair test. As on land, each copy must be bright in its own colour only.
+            m.purity = purity(bands, m)
+            if keep_all or (m.overlay >= cfg.min_overlay and m.purity >= LAND_PURITY):
                 finds.append(m)
         elif keep_all or (m.overlay >= cfg.min_overlay and m.overlay > m.overlay_before):
             finds.append(m)
