@@ -18,6 +18,12 @@ def main(argv=None) -> None:
     s.add_argument("--end", help="YYYY-MM-DD (default today)")
     s.add_argument("--max-cloud", type=float, default=30.0, help="percent of the whole tile")
 
+    s = sub.add_parser("match", help="find the satellite pass for each report in a file")
+    s.add_argument("reports", help="JSON or CSV with id, utc, lat, lon (and pos_km, loiter)")
+    s.add_argument("--out", required=True, help="where to write the matches (JSON)")
+    s.add_argument("--add", action="store_true",
+                   help="put the usable passes on the scan list, one area per report")
+
     s = sub.add_parser("scan", help="run the detector on listed scenes")
     s.add_argument("--aoi", default=DEFAULT_AOI, choices=AOIS)
     s.add_argument("--limit", type=int, default=0, help="at most this many scenes")
@@ -48,6 +54,21 @@ def main(argv=None) -> None:
         from .search import search
         seen, new = search(a.aoi, a.start, a.end, a.max_cloud)
         print(f"{seen} scenes matched, {new} new")
+
+    elif a.cmd == "match":
+        import json
+        from collections import Counter
+        from pathlib import Path
+        from .match import add_to_list, load_reports, match_all, open_catalogue
+        found = match_all(load_reports(a.reports))
+        Path(a.out).write_text(json.dumps(found, indent=1))
+        print(", ".join(f"{n} {k}" for k, n in Counter(f["match"] for f in found).items()))
+        if a.add:
+            client = open_catalogue()
+            for f in found:
+                if f["match"] in ("in-window", "loiter"):
+                    print(f"  {add_to_list(f, client)}: {f['gap_min']:+} min, "
+                          f"{f['cloud']:.0%} cloud", flush=True)
 
     elif a.cmd == "scan":
         from .scan import already_scanned, scan_scene

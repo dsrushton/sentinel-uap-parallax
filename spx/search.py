@@ -21,6 +21,20 @@ def save(scenes: dict) -> None:
     SCENES.write_text(json.dumps(scenes, indent=1, sort_keys=True))
 
 
+def record(it, aoi: str) -> dict:
+    """What the scan needs to know about one catalogue item."""
+    p = it.properties
+    return {
+        "id": it.id,
+        "aoi": aoi,
+        "datetime": p["datetime"],
+        "platform": p.get("platform"),
+        "cloud": round(p.get("eo:cloud_cover", -1), 2),
+        "sun_elev": p.get("view:sun_elevation"),
+        "assets": {k: it.assets[k].href for k in (*BANDS, "scl") if k in it.assets},
+    }
+
+
 def search(aoi: str, start: str, end: str | None, max_cloud: float) -> tuple[int, int]:
     """Add scenes to data/scenes.json. Returns (matched, newly added)."""
     end = end or date.today().isoformat()
@@ -35,16 +49,7 @@ def search(aoi: str, start: str, end: str | None, max_cloud: float) -> tuple[int
         key = f"{it.id}|{aoi}"
         if key in scenes:
             continue
-        p = it.properties
-        scenes[key] = {
-            "id": it.id,
-            "aoi": aoi,
-            "datetime": p["datetime"],
-            "platform": p.get("platform"),
-            "cloud": round(p.get("eo:cloud_cover", -1), 2),
-            "sun_elev": p.get("view:sun_elevation"),
-            "assets": {k: it.assets[k].href for k in (*BANDS, "scl") if k in it.assets},
-        }
+        scenes[key] = record(it, aoi)
         new += 1
     save(scenes)
     return seen, new
