@@ -36,7 +36,7 @@ def test_window_and_loiter():
     assert m.classify(10) == m.classify(-10) == "in-window"
     assert m.classify(10.1) == "outside"
     assert m.classify(-54, loiter=True) == "loiter"
-    assert m.classify(181, loiter=True) == "outside"
+    assert m.classify(60.1, loiter=True) == "outside"
 
 
 def test_no_pass_is_kept():

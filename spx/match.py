@@ -24,7 +24,7 @@ from .config import COLLECTION, STAC_URL
 # in 2022, so without this those years look as if the satellite never came.
 OLD_COLLECTION = "sentinel-2-l2a"
 WINDOW_MIN = 10.0  # minutes either side of the report
-LOITER_MIN = 180.0  # the same, for something the record says stayed around
+LOITER_MIN = 60.0  # the same, for something the record says stayed around
 LOOK_H = 12.0  # how far either side of the report to look for a pass
 CLOUD_BOX_KM = 10.0  # half-width of the box the cloud is read in, unless pos_km is larger
 SCL_NODATA = 0
