@@ -10,6 +10,7 @@ dependencies = [
   "pystac-client",
   "pillow",
   "pyproj",
+  "airportsdata",
   "pyside6>=6.12.1",
 ]
 

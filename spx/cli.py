@@ -49,6 +49,10 @@ def main(argv=None) -> None:
                    help="the CADORS map page, which holds the reports")
     s.add_argument("--only", nargs="*", default=[], metavar="NUMBER", help="only these reports")
 
+    s = sub.add_parser("jets", help="name the aircraft behind FAA reports and correct their times")
+    s.add_argument("reports", help="JSON or CSV with id, utc, lat, lon, pos_km, altitude_ft, text")
+    s.add_argument("--out", required=True, help="where to write the answer (CSV, fit for `spx match`)")
+
     s = sub.add_parser("app", help="open the desktop app")
     s.add_argument("--snapshot", help="save a picture of the window to this file and quit")
 
@@ -128,6 +132,12 @@ def main(argv=None) -> None:
     elif a.cmd == "reports":
         from .reports import run
         run(a.site, set(a.only))
+
+    elif a.cmd == "jets":
+        from collections import Counter
+        from .jets import run
+        rows = run(a.reports, a.out)
+        print(", ".join(f"{n} {k}" for k, n in Counter(r["result"] for r in rows).items()))
 
     if a.cmd == "scan":
         from .compelling import sync

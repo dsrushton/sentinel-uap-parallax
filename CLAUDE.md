@@ -307,6 +307,25 @@ there. Separate from the satellite search; it changes no rating and no find. The
   from a cloud machine and pointed to a key (adsb.lol/request). The satellite search still
   tries it first.
 
+## Naming the jet behind an FAA report (`spx jets`, `spx/jets.py`)
+
+`spx jets reports.csv --out named.csv` takes reports with id, utc, lat, lon, pos_km, altitude_ft
+and text. It finds which tracked aircraft passed the place at the reported height and heading (15
+minutes before to 30 after the logged time), then which of those was seen low at the far airport of
+the stated route. The output feeds `spx match`. It changes a time only when the result is "named",
+keeps the logged time in `logged_utc`, and drops nothing.
+
+- Measured 27 December 2026 on 91 FAA reports since 2023 (near a satellite pass, or several jets
+  reporting one object). Of 67 that give a route, 24 were named and 6 are "likely".
+- **FAA times are mostly good.** Half of the 24 were within a minute and 18 within 6. Five were 9.5
+  to 21 minutes out: four of them are the Chicago group of 21 April 2026.
+- Control: the same reports given a wrong airport at a similar distance. 9 of 123 were still
+  named and 11 "likely". So perhaps one name in five is chance; a correction over 10 minutes is
+  flagged for checking.
+- Aircraft type is not in the history. Only clear mismatches with the callsign are ruled out.
+- Each report needs about four to six history files of 26 MB from a volunteer site. Run it on
+  chosen reports, not on the whole FAA list.
+
 ## Other things to know
 
 - Flight history is tried from adsb.lol, airplanes.live and adsb.fi in turn; any one can
