@@ -112,6 +112,17 @@ None of this removes a find. It adds labels.
   way height pushes. Reads as standing still at a height, OR flying straight along the
   track. AAL533 did exactly that and read as "standing still at 107,000 ft". Never state
   hover as fact.
+- **Speed and heading by height** (`motion.py`, worked out when a find is shown, not saved in
+  the result). The line through the copies mixes the object's motion with a push that grows
+  with height (about 9.5 m/s per km, toward 13 to 18 degrees in the scenes so far), so it is
+  only right near the ground. A find with no flight match shows its speed and heading at 0 to
+  40,000 ft instead; the measured line stays, marked as such. Checked 26 December 2026 on 119
+  tracked aircraft at their reported heights: median heading error above 20,000 ft (43 of
+  them) 18 degrees before, 0.7 after. The push comes from each scene's own angle file, so
+  latitude needs no rule of its own. A contrail gives the true heading through the air, and
+  with the wind aloft that fixes the height too (within about 1,500 ft on four of six tracked
+  jets; far off for the two flying within 15 degrees of the push direction). Reading
+  contrails is not built in yet.
 - **Wind** (`wind.py`): fits or does not fit something drifting with the wind at some
   height. Fits have so far been cirrus scraps, contrail pieces and small clouds.
 - **Cloud, most likely** (`annotate.py`, `mark_clouds`; worked out when results are loaded,
