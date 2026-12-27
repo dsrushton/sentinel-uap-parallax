@@ -26,13 +26,25 @@ TAIL = "/{d:%Y/%m/%d}/heatmap/{slot:02d}.bin.ttf"
 MAGIC = 0xE7F7C9D
 
 
-def fetch(when: dt.datetime):
+def slot_path(when: dt.datetime):
+    return DIR / f"{when:%Y-%m-%d}_{when.hour * 2 + (when.minute >= 30):02d}.bin.ttf"
+
+
+def source(when: dt.datetime) -> str:
+    """The site that supplied the stored file for this half hour. Files stored before this
+    was noted say "not recorded"."""
+    note = slot_path(when).with_suffix(".src")
+    return note.read_text().strip() if note.exists() else "not recorded"
+
+
+def fetch(when: dt.datetime, sources=None):
+    """The stored history file for a half hour, downloaded first if need be."""
     slot = when.hour * 2 + (when.minute >= 30)
-    path = DIR / f"{when:%Y-%m-%d}_{slot:02d}.bin.ttf"
+    path = slot_path(when)
     if not path.exists():
         DIR.mkdir(parents=True, exist_ok=True)
         last = None
-        for src in SOURCES:
+        for src in sources or SOURCES:
             try:
                 req = urllib.request.Request(src + TAIL.format(d=when, slot=slot),
                                              headers={"User-Agent": "Parallax/0.1 (research)"})
@@ -41,9 +53,13 @@ def fetch(when: dt.datetime):
             except Exception as e:
                 last = e
                 continue
+            if not data:  # seen once: the site listed the half hour but had nothing in it
+                last = ValueError(f"{src.split('/')[2]} has an empty file for {when:%Y-%m-%d} {slot:02d}")
+                continue
             if data[:2] != b"\x1f\x8b":  # some serve it unpacked
                 data = gzip.compress(data, 1)
             path.write_bytes(data)
+            path.with_suffix(".src").write_text(src.split("/")[2] + "\n")
             break
         else:
             raise last
@@ -115,7 +131,7 @@ def identify(when: dt.datetime, lat: float, lon: float, max_km: float = 4.0) -> 
     covers 250 m a second) and a high object is drawn up to about a kilometre from where
     it really is, because the satellite looks at it from the side."""
     found = near(when, lat, lon, seconds=45, km=150)
-    out = {"source": "adsb.lol", "known_within_150km": len(found),
+    out = {"source": source(when), "known_within_150km": len(found),
            "nearest_known_km": found[0]["km"] if found else None, "match": None}
     best = None
     for a in found:

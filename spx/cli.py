@@ -38,6 +38,11 @@ def main(argv=None) -> None:
     sub.add_parser("compelling", help="refresh the compelling folder from saved finds")
     sub.add_parser("organise", help="move older results into a folder per search day")
 
+    s = sub.add_parser("reports", help="check CADORS object reports against flight history")
+    s.add_argument("--site", default="../cadors-map-site/public/index.html",
+                   help="the CADORS map page, which holds the reports")
+    s.add_argument("--only", nargs="*", default=[], metavar="NUMBER", help="only these reports")
+
     s = sub.add_parser("app", help="open the desktop app")
     s.add_argument("--snapshot", help="save a picture of the window to this file and quit")
 
@@ -98,6 +103,10 @@ def main(argv=None) -> None:
     elif a.cmd == "organise":
         from .store import organise
         print("\n".join(organise()) or "nothing to move")
+
+    elif a.cmd == "reports":
+        from .reports import run
+        run(a.site, set(a.only))
 
     if a.cmd == "scan":
         from .compelling import sync
