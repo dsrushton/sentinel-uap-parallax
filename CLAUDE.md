@@ -287,6 +287,26 @@ The sea search is untouched by it: five cached sea scenes give identical finds b
 - In busy airspace the 4 km flight match can name a chance line-up after a nearby airliner.
   Check the measured speed and heading against the tracked ones before trusting a name.
 
+## Checking CADORS reports against flight history (`spx reports`, `spx/reports.py`)
+
+Reads the High and Moderate object reports out of the CADORS map page
+(`../cadors-map-site/public/index.html`, or `--site`) and asks whether a tracked aircraft was
+there. Separate from the satellite search; it changes no rating and no find. The table goes in
+`data/reports/<day>.csv`.
+
+- Three results: "aircraft nearby", "no tracked aircraft fits", "cannot be tested". The first
+  does not say the aircraft was the object. The last is used whenever nothing shows that an
+  aircraft would have been seen, when the place is a guess, or when the nearby aircraft may be
+  the one that made the report. Never read it as "nobody was there".
+- Distances are measured from the reporting flight when it is in the history, found by callsign
+  or by the fixed address of a Canadian registration. Otherwise from the marker.
+- The cut-offs (20 km, 2,000 ft, 5 minutes; 60 km for lights) are choices, not measured.
+- History starts between 24 and 27 January 2023. Northern Canada, Labrador and the open
+  Atlantic are mostly empty.
+- adsb.lol is not asked by this command: on 26 December 2026 it refused automated downloads
+  from a cloud machine and pointed to a key (adsb.lol/request). The satellite search still
+  tries it first.
+
 ## Other things to know
 
 - Flight history is tried from adsb.lol, airplanes.live and adsb.fi in turn; any one can
