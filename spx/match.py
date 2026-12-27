@@ -1,9 +1,13 @@
 """Match dated, placed reports to the Sentinel-2 pass worth searching.
 
-Input is a JSON list (or CSV) of reports with: id, utc (ISO), lat, lon, and optionally
-pos_km (how far out the position may be), alt_ft, rating, text. For each report this asks the
+Input is a JSON list (or CSV) of reports with: id, utc (ISO), lat, lon, pos_km (how far out
+the position may be), and optionally rating and loiter. For each report this asks the
 catalogue for every pass over the point on the days around it, keeps the nearest in time, and
 reads the cloud over the place itself (not the whole tile) from the scene classification.
+
+Only well-placed reports are looked up. One with no pos_km, or more than MAX_POS_KM, comes back
+labelled "weak-place": a report filed under an airport rarely happened at the airport, so its
+position should be worked out from the wording (distance, direction, runway) first.
 
 Nothing is dropped: a report with no pass comes back labelled "none". A pass counts as usable
 within WINDOW_MIN of the report, or within LOITER_MIN when the report is marked as a loiter.
@@ -25,8 +29,9 @@ from .config import COLLECTION, STAC_URL
 OLD_COLLECTION = "sentinel-2-l2a"
 WINDOW_MIN = 10.0  # minutes either side of the report
 LOITER_MIN = 60.0  # the same, for something the record says stayed around
+MAX_POS_KM = 10.0  # a position vaguer than this is not worth a search
 LOOK_H = 12.0  # how far either side of the report to look for a pass
-CLOUD_BOX_KM = 10.0  # half-width of the box the cloud is read in, unless pos_km is larger
+CLOUD_BOX_KM = 10.0  # half-width of the box the cloud is read in
 SCL_NODATA = 0
 # Until November 2018 the older collection gives the start of the whole strip as the time of
 # every scene in it, up to 15 minutes before the place was imaged; for some scenes in early
@@ -113,9 +118,11 @@ def local_cloud(item, lat: float, lon: float, half_km: float) -> tuple[float, fl
 
 def match(report: dict, client) -> dict:
     lat, lon, t = float(report["lat"]), float(report["lon"]), when(report["utc"])
-    found = passes(client, lat, lon, t)
     out = {"id": report["id"], "rating": report.get("rating", ""), "utc": report["utc"],
-           "lat": lat, "lon": lon, "match": "none", "passes": len(found)}
+           "lat": lat, "lon": lon, "match": "none"}
+    if not 0 < float(report.get("pos_km") or 0) <= MAX_POS_KM:
+        return {**out, "match": "weak-place"}
+    found = passes(client, lat, lon, t)
     if not found:
         return out
     # Of the tiles covering the point, take the one that shows most of the box.
@@ -124,11 +131,10 @@ def match(report: dict, client) -> dict:
     kind = classify(gap, str(report.get("loiter", "")).lower() in ("1", "true", "yes"))
     item = best["items"][0]
     if kind != "outside":
-        half = max(CLOUD_BOX_KM, float(report.get("pos_km") or 0))
         for it in best["items"]:
             if it.collection_id != item.collection_id:
                 continue
-            c = local_cloud(it, lat, lon, half)
+            c = local_cloud(it, lat, lon, CLOUD_BOX_KM)
             if c and (best_cloud is None or c[1] > best_cloud[1] + 0.01):
                 item, best_cloud = it, c
         if best_cloud is None:  # the tile is listed, but the satellite's strip missed the place

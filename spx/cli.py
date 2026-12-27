@@ -19,7 +19,7 @@ def main(argv=None) -> None:
     s.add_argument("--max-cloud", type=float, default=30.0, help="percent of the whole tile")
 
     s = sub.add_parser("match", help="find the satellite pass for each report in a file")
-    s.add_argument("reports", help="JSON or CSV with id, utc, lat, lon (and pos_km, loiter)")
+    s.add_argument("reports", help="JSON or CSV with id, utc, lat, lon, pos_km (and loiter)")
     s.add_argument("--out", required=True, help="where to write the matches (JSON)")
     s.add_argument("--add", action="store_true",
                    help="put the usable passes on the scan list, one area per report")

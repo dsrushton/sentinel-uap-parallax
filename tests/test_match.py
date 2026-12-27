@@ -29,7 +29,7 @@ def at(*a):
     return datetime(*a, tzinfo=timezone.utc)
 
 
-REPORT = {"id": "x", "utc": "2023-09-09T15:50:00Z", "lat": 45.4, "lon": -72.8}
+REPORT = {"id": "x", "utc": "2023-09-09T15:50:00Z", "lat": 45.4, "lon": -72.8, "pos_km": 3}
 
 
 def test_window_and_loiter():
@@ -37,6 +37,11 @@ def test_window_and_loiter():
     assert m.classify(10.1) == "outside"
     assert m.classify(-54, loiter=True) == "loiter"
     assert m.classify(60.1, loiter=True) == "outside"
+
+
+def test_weak_position_is_not_searched():
+    for pos in (None, "", 0, 25):
+        assert m.match({**REPORT, "pos_km": pos}, None)["match"] == "weak-place"
 
 
 def test_no_pass_is_kept():
