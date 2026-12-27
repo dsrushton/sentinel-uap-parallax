@@ -47,6 +47,8 @@ class Find:
     line_resid_px: float = 0.0  # how far the copies miss a straight line
     purity: float = 1.0  # land mode: 1 when each copy is bright in its own colour only
     clutter: bool = False  # found by the rough-sea search, among a clump of bright specks
+    subtracted: bool = False  # found by the ground-subtraction search (ground.py)
+    dark: bool = False  # darker than the ground: most likely a shadow
 
     @property
     def speed_m_s(self) -> float:

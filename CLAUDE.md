@@ -287,6 +287,36 @@ The sea search is untouched by it: five cached sea scenes give identical finds b
 - In busy airspace the 4 km flight match can name a chance line-up after a nearby airliner.
   Check the measured speed and heading against the tracked ones before trusting a name.
 
+## Ground-subtraction search (`--subtract`, `spx/ground.py`)
+
+An extra search for land mode, off unless asked for: `spx scan --aoi <area> --land --subtract`.
+It takes away what the same ground looked like on up to four clear days within 75 days, then
+looks for blue, green, red and near-infrared copies in line, brighter OR darker than the
+ground. Its finds are added to the normal land finds and marked `subtracted`; the normal finds
+are the same with or without it. The app shows them but has no button for it yet.
+
+- Built 27 December 2026 because the normal land search only sees bright spots. It missed two
+  fast jets that radar put just west of Luke on 13 April 2026 (FAA report FY26_Q3:r65). This
+  search finds both.
+- **A dark find is most likely a shadow** (`dark`). The Luke pair are almost certainly the
+  jets' shadows: dark in every colour, and off the radar track on the side away from the sun.
+  A shadow has no height push, so its measured speed and heading are right as they stand, and
+  the by-height table is left out. When the aircraft itself is found too, the gap between the
+  two gives its height: 1,235 m for a jet over Los Angeles on 22 August 2018, with the shadow
+  within 2 degrees of where the sun puts it. That sum is done by hand, not in the code.
+- Tested on 13 windows (20,000 km2, Denver on 5 August 2026 and west Arizona on 13 April 2026)
+  with 79 tracked aircraft faster than 35 m/s: this search found 30, the normal one 21, both
+  together 31. The cut-offs were set on these same windows, so read that as a best case.
+- It also gave 97 finds there with no tracked aircraft matched, 41 of them dark. Some are plainly
+  aircraft or shadows the match missed, some are cloud edges, some are chance. Look before
+  trusting one, above all in cloud: cloud edges are its main false find.
+- Only visible and near-infrared choose the finds (Dave's rule, 27 December 2026: no clean-up of
+  the heat bands with other days). The heat reading is the usual one. Over cities it often lands
+  on a roof; a `heat_doubtful` reading is no reading.
+- It needs at least two clear days; with fewer it adds nothing and `subtracted_days` is empty.
+  Reading them makes a scan slower: about 25 s for a 16 km box, 2 minutes for 45 km. A whole
+  tile has not been tried and would need roughly 9 GB of memory.
+
 ## Checking CADORS reports against flight history (`spx reports`, `spx/reports.py`)
 
 Reads the High and Moderate object reports out of the CADORS map page

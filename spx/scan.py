@@ -142,6 +142,7 @@ def _record(f: Find, i: int, to_ll, transform) -> dict:
         "speed": round(f.speed_m_s, 1), "heading": round(f.heading_deg, 1),
         "span": round(f.span_px, 2), "resid": round(f.resid_px, 2), "score": round(f.score, 3),
         "noise": round(f.noise, 2), "far": f.far, "clutter": f.clutter,
+        "subtracted": f.subtracted, "dark": f.dark,
         "curved": f.curved, "accel": round(f.accel_px_s2 * PIXEL_M, 1),
         "line_resid": round(f.line_resid_px, 2),
         "overlay": round(f.overlay, 2), "overlay_before": round(f.overlay_before, 2),
@@ -187,7 +188,9 @@ def result_key(scene: dict, land: bool | None = None) -> str:
 
 
 def scan_scene(scene: dict, cfg: DetectConfig, use_cache: bool = False,
-               land: bool | None = None) -> dict | None:
+               land: bool | None = None, subtract: bool = False) -> dict | None:
+    """`subtract` adds the ground-subtraction search (ground.py) to a land search. What the
+    normal search finds is the same with or without it."""
     ground = is_land(scene, land)
     got = read_scene(scene, use_cache)
     if got is None:
@@ -202,6 +205,11 @@ def scan_scene(scene: dict, cfg: DetectConfig, use_cache: bool = False,
     skipped = cloud > cfg.max_window_cloud
     res = (Result([], 0, {}, {}) if skipped
            else detect(bands, mask, cfg, ground=ground))
+    days = None  # the clear days the ground was compared with
+    if subtract and ground and not skipped:
+        from .ground import extra_finds
+        more, days = extra_finds(scene, AOIS[scene["aoi"]], bands, mask, res.finds, cfg)
+        res.finds.extend(more)
     to_ll = Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
     key = result_key(scene, land)
     from . import store
@@ -231,7 +239,7 @@ def scan_scene(scene: dict, cfg: DetectConfig, use_cache: bool = False,
         "water_fraction": round(float(mask.mean()), 4),
         "searched": "all ground" if ground else "open water",
         "window_cloud": round(cloud, 4), "skipped_for_cloud": skipped,
-        "surface_objects": res.surface,
+        "surface_objects": res.surface, "subtracted_days": days,
         "blobs_per_band": res.blobs_per_band, "thr_per_band": res.thr_per_band,
         "versions": {"config": cfg.fingerprint(), "config_values": asdict(cfg),
                      "code": code_commit(),
@@ -247,11 +255,15 @@ def scan_scene(scene: dict, cfg: DetectConfig, use_cache: bool = False,
     return out
 
 
-def already_scanned(scene: dict, cfg: DetectConfig, land: bool | None = None) -> bool:
+def already_scanned(scene: dict, cfg: DetectConfig, land: bool | None = None,
+                    subtract: bool = False) -> bool:
     from . import store
     res = store.latest(result_key(scene, land))
     if not res:
         return False
+    if subtract and is_land(scene, land) and res.get("subtracted_days") is None \
+            and not res.get("skipped_for_cloud"):
+        return False  # searched, but not this way yet
     # The cloud limit only decides whether a scene is searched, not what the search finds,
     # so a change to it makes a scene due again only if it was skipped and would now pass.
     def rest(values):

@@ -79,7 +79,7 @@ def reasons(f: dict) -> dict[str, str]:
     if (len(heat) == 2 and len(peaks) == len(BANDS) and min(peaks) >= PLAIN
             and all(v.get("found") is False or (v.get("vs_red") or 0) <= COLD for v in heat.values())):
         out["cold"] = "plain in all four sharp bands, missing from both heat bands"
-    if f.get("hover"):
+    if f.get("hover") and not f.get("dark"):  # a shadow has no height to stand still at
         out["still"] = (f"offset straight along the track and not drifting with the wind: "
                         f"standing still at {f['hover']['height_ft']:,.0f} ft, or flying along the track")
     if f.get("other_pass"):

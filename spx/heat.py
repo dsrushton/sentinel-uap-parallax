@@ -154,7 +154,8 @@ def annotate(result: dict, scene: dict) -> None:
                 continue
             med = float(np.median(raw))
             sig = 1.4826 * float(np.median(np.abs(raw - med))) or 1.0
-            z = (raw - med) / sig
+            sign = -1 if f.get("dark") else 1  # a shadow is dark in these bands too
+            z = sign * (raw - med) / sig
             centre = (row - r0 - 0.5, col - c0 - 0.5)  # predicted spot, in patch pixels
             hit = _find_copy(z, centre, SEARCH_M / res)
             keep[name] = raw.astype(np.uint16)

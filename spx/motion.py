@@ -29,7 +29,7 @@ def at_height(f: dict, feet: float, other_strip: bool = False) -> tuple[float, f
     neighbouring strip the bands are recorded in the opposite order, which turns the measured
     line round. The height push points the same way on both."""
     push = f.get("height_push")
-    if not push:
+    if not push or f.get("dark"):  # a shadow is on the ground: its line is right as measured
         return None
     a = math.radians(f["heading"] + (180 if other_strip else 0))
     p = math.radians(push["toward_deg"])

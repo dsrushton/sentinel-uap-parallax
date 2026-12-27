@@ -34,6 +34,9 @@ def main(argv=None) -> None:
                    help="search every pixel the land way (default: what the area is set to)")
     m.add_argument("--sea", dest="land", action="store_false",
                    help="search open water only, the sea way")
+    s.add_argument("--subtract", action="store_true",
+                   help="over land, also compare with clear days: finds fainter aircraft and "
+                        "shadows, and is slower")
     s.add_argument("--cache", action="store_true",
                    help="keep the pixels in data/cache (about 100 MB a scene) for re-runs")
 
@@ -80,7 +83,7 @@ def main(argv=None) -> None:
         from .search import load
         todo = [s for s in load().values() if s["aoi"] == a.aoi
                 and (not a.scene or a.scene in s["id"])
-                and (a.redo or not already_scanned(s, cfg, a.land))]
+                and (a.redo or not already_scanned(s, cfg, a.land, a.subtract))]
         todo.sort(key=lambda s: s["datetime"], reverse=True)
         from .store import load_kept, pass_key
         kept = load_kept()  # a pass ticked "Keep" in the app has its pixels saved
@@ -91,7 +94,7 @@ def main(argv=None) -> None:
             t = time.time()
             try:
                 keep = a.cache or pass_key(s["datetime"], s["id"]) in kept
-                out = scan_scene(s, cfg, keep, a.land)
+                out = scan_scene(s, cfg, keep, a.land, a.subtract)
             except Exception as e:  # one bad scene must not stop a long run
                 print(f"  {s['id']}: FAILED {type(e).__name__}: {e}")
                 continue

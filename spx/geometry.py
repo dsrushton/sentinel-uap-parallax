@@ -126,7 +126,10 @@ def strip_at(mk: dict, copies: dict[str, tuple[float, float]]) -> dict | None:
 
 
 def metadata_href(scene: dict) -> str:
-    return scene["assets"]["red"].replace("B04.tif", "metadata.xml")
+    red = scene["assets"]["red"]
+    # The older collection names the same file differently.
+    return red.replace("B04.tif", "granule_metadata.xml" if "sentinel-s2-l2a-cogs" in red
+                       else "metadata.xml")
 
 
 def load(scene_id: str, href: str) -> dict:
