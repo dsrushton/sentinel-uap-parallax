@@ -30,7 +30,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from . import render, store
+from . import motion, render, store
 from .config import BANDS
 
 SOUND = 340.0  # m/s
@@ -181,6 +181,7 @@ def write_folder(res: dict, f: dict, why: dict, root: Path | None = None) -> Pat
         "why": why, "marked_by_hand": label_for(res, f),
         "found_in": f"{res.get('_day', '')}/{res['key']}", "scene": res["scene"],
         "datetime": res["datetime"], "area": res["aoi"],
+        "by_height": [] if motion.matched(f) else motion.by_height(f),
         "find": {k: v for k, v in f.items() if not k.startswith("_")}}, indent=1))
     return d
 
@@ -209,10 +210,15 @@ def picture(res: dict, f: dict, why: dict) -> Image.Image:
     reb = np.asarray(Image.fromarray(render.rebuilt(crops, offs, zoom=k)).resize(cap.shape[1::-1]))
     body = np.hstack([cap, np.full((cap.shape[0], 8, 3), 20, np.uint8), reb])
     lines = [f"{res['datetime'][:10]} {res['datetime'][11:16]} UTC   {f['lat']:.4f}, {f['lon']:.4f}   "
-             f"{f['speed']:.0f} m/s on {f['heading']:.0f} deg   no flight match",
+             f"{f['speed']:.0f} m/s on {f['heading']:.0f} deg as measured   no flight match",
              *(f"{k.upper()}: {v}" for k, v in why.items()),
              "left: as captured (blue, magenta, green, red, then heat in orange and white)"
              "   right: rebuilt"]
+    heights = [] if motion.matched(f) else motion.by_height(f)
+    if heights and f.get("heading_certain"):  # otherwise each has two answers: see the app
+        lines.insert(-1, "if at " + ",  ".join(
+            f"{v['height_ft'] // 1000}k ft: {v['speed_m_s']:.0f} m/s"
+            + (f" on {v['heading']:.0f}" if v["heading"] is not None else "") for v in heights[1:]))
     try:
         font = ImageFont.truetype("/usr/share/fonts/liberation/LiberationSans-Regular.ttf", 15)
     except OSError:

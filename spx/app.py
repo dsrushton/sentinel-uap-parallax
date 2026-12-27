@@ -23,7 +23,7 @@ from . import config
 from .config import AOIS, BANDS, BAND_NAMES, DEFAULT_AOI, LAND_AOIS, ROOT
 from .annotate import link_passes, mark_clouds, set_cloud_label
 from .mapview import MapView, from_home
-from . import compelling, store
+from . import compelling, motion, store
 from .scan import cache_file, load_results
 from .store import pass_key
 
@@ -95,6 +95,7 @@ class Picture(QWidget):
         self.smooth = smooth
         self.marks: list[tuple[float, float, str, bool]] = []  # x, y, colour, selected
         self.arrow: tuple[float, float, float] | None = None  # x, y, heading
+        self.fan: list[float] = []  # headings if it was higher up, drawn from the arrow's start
         self.setMinimumSize(min_size, min_size)
 
     def set(self, a: np.ndarray | None):
@@ -126,6 +127,11 @@ class Picture(QWidget):
             t = np.radians(hdg)
             d = QPointF(np.sin(t), -np.cos(t))
             n = QPointF(-d.y(), d.x())
+            p.setPen(QPen(QColor(ACC), 1.5))
+            for h in self.fan:
+                a = np.radians(h)
+                e = QPointF(np.sin(a), -np.cos(a))
+                p.drawLine(c + e * 10, c + e * 34)
             tip = c + d * 34
             p.setPen(QPen(QColor(HOT), 2))
             p.drawLine(c + d * 10, tip)
@@ -362,7 +368,7 @@ class Window(QMainWindow):
         lg = QHBoxLayout(low)
         lg.setContentsMargins(14, 8, 0, 10)
         lg.setSpacing(12)
-        box = titled("As captured", self.cap, "800 m across")
+        box = titled("As captured", self.cap, "800 m across. Blue: if higher")
         self.nir_btn = QPushButton("Near-infrared: magenta")
         self.nir_btn.setCheckable(True)
         self.nir_btn.setChecked(True)
@@ -623,6 +629,10 @@ class Window(QMainWindow):
         return not f.get("cloud") or self.clouds.isChecked() or self.kind.currentData() == "cloud"
 
     def item_text(self, r, f) -> str:
+        speeds = None if motion.matched(f) else motion.speed_range(f)
+        if speeds:  # height unknown, so the real speed and heading are a range
+            return (f"{self.label(f)}\n{r['datetime'][:10]}  ·  {speeds[0]:.0f} to {speeds[1]:.0f} m/s"
+                    f"  ·  {from_home(f['lat'], f['lon']).split(' of ')[0]}")
         return (f"{self.label(f)}\n{r['datetime'][:10]}  ·  {f['speed']:.0f} m/s on "
                 f"{self.heading(f)}  ·  {from_home(f['lat'], f['lon']).split(' of ')[0]}")
 
@@ -630,6 +640,23 @@ class Window(QMainWindow):
         if f.get("heading_certain", False):
             return f"{f['heading']:.0f}°"
         return f"{f['heading']:.0f}° or {(f['heading'] + 180) % 360:.0f}°"
+
+    def by_height(self, f) -> str:
+        """Speed and heading at each height it could have been at, as a small table."""
+        sure = f.get("heading_certain", False)
+        rows, other = motion.by_height(f), motion.by_height(f, other_strip=True)
+
+        def way(v):
+            return ("any heading" if v["heading"] is None else
+                    f"{v['heading']:.0f}° <span style='color:{MUTE}'>± {v['heading_error']}°</span>")
+        lines = []
+        for v, o in zip(rows, other):
+            name = f"{v['height_ft']:,} ft" if v["height_ft"] else "ground"
+            text = f"{v['speed_m_s']:.0f} m/s, {way(v)}"
+            if not sure:  # on the other strip the line through the copies runs the other way
+                text += f"<br>or {o['speed_m_s']:.0f} m/s, {way(o)}"
+            lines.append(f"<tr><td style='color:{DIM}'>{name}&nbsp;&nbsp;</td><td>{text}</td></tr>")
+        return "<table cellspacing=0 cellpadding=1>" + "".join(lines) + "</table>"
 
     HOT = 2.0  # heat band this many times brighter than red; matched aircraft run 0.3 to 0.9
 
@@ -774,7 +801,7 @@ class Window(QMainWindow):
     def show_find(self, i):
         if i < 0 or i >= len(self.rows):
             for p in (self.cap, self.reb, *self.mono.values()):
-                p.marks, p.arrow = [], None
+                p.marks, p.arrow, p.fan = [], None, []
                 p.set(None)
             self.title.setText("No finds to show")
             self.star.setEnabled(False)
@@ -795,6 +822,8 @@ class Window(QMainWindow):
         self.redraw_captured()
         half = crops["blue"].shape[0] // 2
         self.cap.arrow = (half + offs["blue"][1], half + offs["blue"][0], f["heading"])
+        self.cap.fan = [] if motion.matched(f) else [
+            v["heading"] for v in motion.by_height(f)[1:] if v["heading"] is not None]
         self.reb.set(render.rebuilt(crops, offs, zoom=6))
         for b in BANDS:
             self.mono[b].set(render.mono(crops, b))
@@ -883,10 +912,13 @@ class Window(QMainWindow):
             rows.append(("Other pass", f"something {op['km_off']:.0f} km from where it would be"
                                        f"<br>{abs(op['minutes']):.0f} min {'later' if op['minutes'] > 0 else 'earlier'}"
                                        f" ({op['satellite']})"))
+        ranged = not m and bool(motion.by_height(f))
+        if ranged:
+            rows.append(("If it was at", self.by_height(f)))
         rows += [
-            ("Speed", f"<span style='color:{HOT};font-size:17px;font-weight:650'>{f['speed']:.0f} m/s</span>"
+            ("As measured" if ranged else "Speed", f"<span style='color:{HOT};font-size:17px;font-weight:650'>{f['speed']:.0f} m/s</span>"
                       f" &nbsp;({f['speed'] * 1.944:.0f} kt)<br>heading {self.heading(f)}, "
-                      f"measured from the copies"),
+                      + ("right only if it was near the ground" if ranged else "measured from the copies")),
             ("Sensor strip", (f"{strip['number']} of 12, {'blue' if strip['blue_first'] else 'red'} recorded first"
                               + ("" if strip["certain"] else
                                  "<br>its copies fall on two strips: heading may be reversed"
